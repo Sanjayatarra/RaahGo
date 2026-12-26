@@ -527,7 +527,7 @@ class BookingViewSet(viewsets.ModelViewSet):
                     if booking.payment_status == Booking.PaymentStatus.PAID:
                         from wallets.models import Wallet, WalletTransaction
                         wallet, _ = Wallet.objects.select_for_update().get_or_create(user=booking.customer)
-                        wallet.balance += booking.total_fare
+                        wallet.balance = (Decimal(str(wallet.balance)) + Decimal(str(booking.total_fare))).quantize(Decimal('0.01'))
                         wallet.save(update_fields=['balance'])
                         WalletTransaction.objects.create(
                             wallet=wallet,

@@ -1540,7 +1540,7 @@ class DriverRideCompleteView(APIView):
                 net_fare = (booking.total_fare * (Decimal('100') - commission_pct) / Decimal('100')).quantize(Decimal('0.01'))
 
                 wallet, _ = Wallet.objects.select_for_update().get_or_create(user=locked_driver.user)
-                wallet.balance += net_fare
+                wallet.balance = (Decimal(str(wallet.balance)) + net_fare).quantize(Decimal('0.01'))
                 wallet.save(update_fields=['balance'])
 
                 WalletTransaction.objects.create(
