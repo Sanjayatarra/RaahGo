@@ -1,0 +1,18 @@
+[Unit]
+Description=RaahGo Daphne ASGI Web Server (HTTP + WebSockets)
+After=network.target mysql.service redis-server.service
+Wants=mysql.service redis-server.service
+
+[Service]
+User=ubuntu
+Group=www-data
+WorkingDirectory=/var/www/RaahGo
+EnvironmentFile=/var/www/RaahGo/.env
+ExecStart=/var/www/RaahGo/venv/bin/daphne -b 127.0.0.1 -p 8000 project.asgi:application
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

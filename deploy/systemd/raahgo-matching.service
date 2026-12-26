@@ -1,0 +1,18 @@
+[Unit]
+Description=RaahGo Ride Matching Background Worker
+After=network.target mysql.service redis-server.service raahgo-web.service
+Wants=mysql.service redis-server.service
+
+[Service]
+User=ubuntu
+Group=www-data
+WorkingDirectory=/var/www/RaahGo
+EnvironmentFile=/var/www/RaahGo/.env
+ExecStart=/var/www/RaahGo/venv/bin/python manage.py run_matching_worker
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
