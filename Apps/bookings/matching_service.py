@@ -231,6 +231,14 @@ class MatchingService:
 
                 logger.info(f"[MatchingEngine] Sent Offer {offer.id} to Driver {d_id} (Dist: {cand['distance_km']} km)")
 
+            if not active_offers_in_batch:
+                logger.info(
+                    f"[MatchingEngine] No eligible drivers found for Booking {booking_id} "
+                    f"(vehicle_type={vtype_name}, radius={current_radius}km, batch={batch_number}). Retrying in 3s..."
+                )
+                time.sleep(3)
+                continue
+
             # 4. Wait for the offer window while monitoring state reactively
             # Check every 500ms whether any offer was accepted, rejected, or ride cancelled
             window_end = time.time() + offer_window_sec
