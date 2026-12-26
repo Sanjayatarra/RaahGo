@@ -20,6 +20,7 @@ db.sqlite3
 media/
 staticfiles/
 *.log
+logs/
 
 # Migration caches (keep migration .py files, ignore bytecode)
 **/migrations/__pycache__/

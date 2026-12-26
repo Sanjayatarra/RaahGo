@@ -1,16 +1,23 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# RaahGo Startup Script (Backend & Frontend in separate tmux sessions)
+# RaahGo Startup Script (4 separate tmux sessions)
+#   1: backend   (windows: web, matching, outbox)
+#   2: admin     (frontend/admin-frontend)
+#   3: driver    (frontend/driver-frontend)
+#   4: customer  (frontend/customer-frontend)
 # ==============================================================================
 # Usage:
-#   ./start.sh          -> Start backend & frontend in separate tmux sessions
-#   ./start.sh backend  -> Start only the backend tmux session (web + workers)
-#   ./start.sh frontend -> Start only the frontend tmux session (customer/driver/admin)
+#   ./start.sh          -> Create & start all 4 tmux sessions
+#   ./start.sh backend  -> Start only the backend tmux session
+#   ./start.sh admin    -> Start only the admin tmux session
+#   ./start.sh driver   -> Start only the driver tmux session
+#   ./start.sh customer -> Start only the customer tmux session
+#   ./start.sh frontend -> Start admin, driver, and customer tmux sessions
 #   ./start.sh web      -> Run only Daphne ASGI web server (foreground)
 #   ./start.sh matching -> Run only the ride-matching worker (foreground)
 #   ./start.sh outbox   -> Run only the transactional outbox worker (foreground)
 #   ./start.sh migrate  -> Run only database migrations & collectstatic
-#   ./start.sh stop     -> Stop both tmux sessions
+#   ./start.sh stop     -> Stop all 4 tmux sessions
 # ==============================================================================
 
 set -eo pipefail
@@ -19,8 +26,13 @@ set -eo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-BACKEND_SESSION="${BACKEND_SESSION:-raahgo-backend}"
-FRONTEND_SESSION="${FRONTEND_SESSION:-raahgo-frontend}"
+BACKEND_SESSION="${BACKEND_SESSION:-backend}"
+ADMIN_SESSION="${ADMIN_SESSION:-admin}"
+DRIVER_SESSION="${DRIVER_SESSION:-driver}"
+CUSTOMER_SESSION="${CUSTOMER_SESSION:-customer}"
+
+LOG_DIR="${LOG_DIR:-$SCRIPT_DIR/logs}"
+mkdir -p "$LOG_DIR"
 
 # 1. Load Environment Variables from .env if present
 load_env() {
@@ -94,20 +106,15 @@ backend_env_prefix() {
 # 3. Database Migration and Static Files Function
 run_migrations_and_static() {
     echo "[*] Running database migrations..."
-    "$PYTHON_BIN" manage.py migrate --noinput
+    "$PYTHON_BIN" manage.py migrate --noinput 2>&1 | tee -a "$LOG_DIR/migrate.log"
 
     echo "[*] Collecting static files..."
-    "$PYTHON_BIN" manage.py collectstatic --noinput
+    "$PYTHON_BIN" manage.py collectstatic --noinput 2>&1 | tee -a "$LOG_DIR/migrate.log"
 }
 
-# 4. Start Backend tmux session
+# 4. Start Backend tmux session (1: backend)
 start_backend_tmux() {
     require_tmux
-
-    if [ -z "$DAPHNE_BIN" ]; then
-        echo "[!] Error: daphne not found in PATH. Install requirements in your virtual environment."
-        exit 1
-    fi
 
     if tmux has-session -t "$BACKEND_SESSION" 2>/dev/null; then
         echo "[!] tmux session '$BACKEND_SESSION' is already running."
@@ -121,22 +128,31 @@ start_backend_tmux() {
     local env_cmd
     env_cmd="$(backend_env_prefix)"
 
-    echo "[*] Starting backend tmux session '$BACKEND_SESSION'..."
-    tmux new-session -d -s "$BACKEND_SESSION" -n "web" \
-        "$env_cmd && echo '[*] Starting Daphne on ${HOST}:${PORT}...' && daphne -b '$HOST' -p '$PORT' project.asgi:application; echo '[!] Daphne exited.'; exec bash"
+    echo "[1/4] Creating & starting tmux session '$BACKEND_SESSION'..."
+    tmux new-session -d -s "$BACKEND_SESSION" -n "web"
+    tmux send-keys -t "$BACKEND_SESSION:web" \
+        "$env_cmd && while true; do echo '[*] Starting Django runserver on ${HOST}:${PORT}...'; '$PYTHON_BIN' manage.py runserver '${HOST}:${PORT}' 2>&1 | tee -a '$LOG_DIR/web.log'; echo '[!] Server exited. Restarting in 1s...'; sleep 1; done" C-m
 
-    tmux new-window -t "$BACKEND_SESSION" -n "matching" \
-        "$env_cmd && echo '[*] Starting Ride Matching Worker...' && '$PYTHON_BIN' manage.py run_matching_worker; echo '[!] Matching worker exited.'; exec bash"
+    tmux new-window -t "$BACKEND_SESSION" -n "matching"
+    tmux send-keys -t "$BACKEND_SESSION:matching" \
+        "$env_cmd && while true; do echo '[*] Starting Ride Matching Worker...'; '$PYTHON_BIN' manage.py run_matching_worker 2>&1 | tee -a '$LOG_DIR/matching.log'; echo '[!] Matching worker exited. Restarting in 1s...'; sleep 1; done" C-m
 
-    tmux new-window -t "$BACKEND_SESSION" -n "outbox" \
-        "$env_cmd && echo '[*] Starting Outbox Worker...' && '$PYTHON_BIN' manage.py process_outbox; echo '[!] Outbox worker exited.'; exec bash"
+    tmux new-window -t "$BACKEND_SESSION" -n "outbox"
+    tmux send-keys -t "$BACKEND_SESSION:outbox" \
+        "$env_cmd && while true; do echo '[*] Starting Outbox Worker...'; '$PYTHON_BIN' manage.py process_outbox 2>&1 | tee -a '$LOG_DIR/outbox.log'; echo '[!] Outbox worker exited. Restarting in 1s...'; sleep 1; done" C-m
 
     tmux select-window -t "$BACKEND_SESSION:web"
-    echo "[✓] Backend session '$BACKEND_SESSION' started (windows: web, matching, outbox)."
+    echo "[✓] Session '$BACKEND_SESSION' started (windows: web, matching, outbox)."
 }
 
-# 5. Start Frontend tmux session
-start_frontend_tmux() {
+# 5. Start a single Frontend tmux session
+start_single_frontend_tmux() {
+    local step_label="$1"
+    local session_name="$2"
+    local dir_name="$3"
+    local log_name="$4"
+    local dir_path="$SCRIPT_DIR/frontend/$dir_name"
+
     require_tmux
 
     if ! command -v npm >/dev/null 2>&1; then
@@ -144,54 +160,42 @@ start_frontend_tmux() {
         exit 1
     fi
 
-    if tmux has-session -t "$FRONTEND_SESSION" 2>/dev/null; then
-        echo "[!] tmux session '$FRONTEND_SESSION' is already running."
-        echo "    Attach: tmux attach -t $FRONTEND_SESSION"
-        echo "    Stop:   tmux kill-session -t $FRONTEND_SESSION"
-        return 0
-    fi
-
-    local frontends=("customer:customer-frontend" "driver:driver-frontend" "admin:admin-frontend")
-    local first=1
-    local first_win=""
-    local started=0
-
-    for entry in "${frontends[@]}"; do
-        local win_name="${entry%%:*}"
-        local dir_name="${entry#*:}"
-        local dir_path="$SCRIPT_DIR/frontend/$dir_name"
-
-        if [ ! -d "$dir_path" ]; then
-            echo "[!] Skipping $dir_name (directory not found: $dir_path)"
-            continue
-        fi
-
-        local cmd="cd \"$dir_path\" && echo '[*] Starting $dir_name...' && npm run dev; echo '[!] $dir_name exited.'; exec bash"
-
-        if [ "$first" -eq 1 ]; then
-            echo "[*] Starting frontend tmux session '$FRONTEND_SESSION'..."
-            tmux new-session -d -s "$FRONTEND_SESSION" -n "$win_name" "$cmd"
-            first=0
-            first_win="$win_name"
-        else
-            tmux new-window -t "$FRONTEND_SESSION" -n "$win_name" "$cmd"
-        fi
-        started=1
-    done
-
-    if [ "$started" -eq 0 ]; then
-        echo "[!] Error: No frontend directories found under $SCRIPT_DIR/frontend."
+    if [ ! -d "$dir_path" ]; then
+        echo "[!] Error: Frontend directory not found: $dir_path"
         exit 1
     fi
 
-    tmux select-window -t "$FRONTEND_SESSION:$first_win"
-    echo "[✓] Frontend session '$FRONTEND_SESSION' started (windows: customer, driver, admin)."
+    if tmux has-session -t "$session_name" 2>/dev/null; then
+        echo "[!] tmux session '$session_name' is already running."
+        echo "    Attach: tmux attach -t $session_name"
+        echo "    Stop:   tmux kill-session -t $session_name"
+        return 0
+    fi
+
+    echo "[$step_label] Creating & starting tmux session '$session_name' ($dir_name)..."
+    tmux new-session -d -s "$session_name" -n "$session_name"
+    tmux send-keys -t "$session_name:$session_name" \
+        "cd \"$dir_path\" && echo '[*] Starting $dir_name...' && npm run dev 2>&1 | tee -a '$LOG_DIR/${log_name}.log'" C-m
+
+    echo "[✓] Session '$session_name' started."
 }
 
-# 6. Stop tmux sessions
+start_admin_tmux() {
+    start_single_frontend_tmux "2/4" "$ADMIN_SESSION" "admin-frontend" "admin"
+}
+
+start_driver_tmux() {
+    start_single_frontend_tmux "3/4" "$DRIVER_SESSION" "driver-frontend" "driver"
+}
+
+start_customer_tmux() {
+    start_single_frontend_tmux "4/4" "$CUSTOMER_SESSION" "customer-frontend" "customer"
+}
+
+# 6. Stop all 4 tmux sessions
 stop_sessions() {
     require_tmux
-    for s in "$BACKEND_SESSION" "$FRONTEND_SESSION"; do
+    for s in "$BACKEND_SESSION" "$ADMIN_SESSION" "$DRIVER_SESSION" "$CUSTOMER_SESSION"; do
         if tmux has-session -t "$s" 2>/dev/null; then
             tmux kill-session -t "$s"
             echo "[✓] Stopped tmux session '$s'."
@@ -235,8 +239,22 @@ case "$MODE" in
         start_backend_tmux
         ;;
 
+    admin)
+        start_admin_tmux
+        ;;
+
+    driver)
+        start_driver_tmux
+        ;;
+
+    customer)
+        start_customer_tmux
+        ;;
+
     frontend)
-        start_frontend_tmux
+        start_admin_tmux
+        start_driver_tmux
+        start_customer_tmux
         ;;
 
     stop)
@@ -245,21 +263,26 @@ case "$MODE" in
 
     all)
         start_backend_tmux
-        start_frontend_tmux
+        start_admin_tmux
+        start_driver_tmux
+        start_customer_tmux
 
         echo "=========================================================="
-        echo " RaahGo Full Stack started in separate tmux sessions"
+        echo " RaahGo Full Stack started in 4 separate tmux sessions"
         echo "=========================================================="
-        echo " Backend  : tmux attach -t $BACKEND_SESSION"
-        echo "            (windows: web, matching, outbox)"
-        echo " Frontend : tmux attach -t $FRONTEND_SESSION"
-        echo "            (windows: customer, driver, admin)"
-        echo " Stop all : $0 stop"
+        echo " 1. Backend  : tmux attach -t $BACKEND_SESSION"
+        echo "               (windows: web, matching, outbox)"
+        echo " 2. Admin    : tmux attach -t $ADMIN_SESSION"
+        echo " 3. Driver   : tmux attach -t $DRIVER_SESSION"
+        echo " 4. Customer : tmux attach -t $CUSTOMER_SESSION"
+        echo " List all    : tmux ls"
+        echo " Logs        : $LOG_DIR/*.log"
+        echo " Stop all    : $0 stop"
         echo "=========================================================="
         ;;
 
     *)
-        echo "Usage: $0 {all|backend|frontend|web|matching|outbox|migrate|stop}"
+        echo "Usage: $0 {all|backend|admin|driver|customer|frontend|web|matching|outbox|migrate|stop}"
         exit 1
         ;;
 esac
