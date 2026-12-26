@@ -38,23 +38,46 @@ def get_target_role(request):
 
 
 def send_otp_email(email, otp_code):
-    email_enabled = str(SystemSetting.get_setting('email_enabled', 'false')).lower() == 'true'
-    if not email_enabled:
-        print(f"[NOTICE] Email notifications are disabled in Admin Settings. Skipping SMTP dispatch for {email}.")
-        return
+    import logging
+    import os
+    logger = logging.getLogger(__name__)
 
-    if email and getattr(settings, 'EMAIL_HOST_USER', None):
-        try:
-            send_mail(
-                subject='RaahGo - Your Verification OTP Code',
-                message=f'Your RaahGo verification OTP code is: {otp_code}\n\nThis code is valid for 10 minutes.',
-                from_email=settings.DEFAULT_FROM_EMAIL,
-                recipient_list=[email],
-                fail_silently=False,
-            )
-            print(f"[SUCCESS] OTP Email sent successfully to {email}")
-        except Exception as e:
-            print(f"[ERROR] Failed to send OTP email to {email}: {e}")
+    if not email:
+        return False
+
+    env_enabled = os.getenv('EMAIL_ENABLED')
+    if env_enabled is not None:
+        email_enabled = env_enabled.strip().lower() in ('true', '1', 'yes')
+    else:
+        # Automatically enabled when SMTP credentials are configured in .env
+        has_creds = bool(getattr(settings, 'EMAIL_HOST_USER', None) and getattr(settings, 'EMAIL_HOST_PASSWORD', None))
+        db_enabled = str(SystemSetting.get_setting('email_enabled', 'false')).lower() == 'true'
+        email_enabled = has_creds or db_enabled
+
+    if not email_enabled:
+        logger.info("Email OTP skipped for %s (EMAIL_HOST_USER/EMAIL_HOST_PASSWORD not configured in .env).", email)
+        return False
+
+    if not getattr(settings, 'EMAIL_HOST_USER', None) or not getattr(settings, 'EMAIL_HOST_PASSWORD', None):
+        logger.warning("Email OTP cannot be sent to %s: EMAIL_HOST_USER or EMAIL_HOST_PASSWORD missing in .env.", email)
+        return False
+
+    try:
+        send_mail(
+            subject='RaahGo - Your Verification OTP Code',
+            message=(
+                f'Your RaahGo verification OTP code is: {otp_code}\n\n'
+                f'This code is valid for 10 minutes. Do not share it with anyone.'
+            ),
+            from_email=settings.DEFAULT_FROM_EMAIL,
+            recipient_list=[email],
+            fail_silently=False,
+        )
+        logger.info("OTP email sent successfully to %s", email)
+        return True
+    except Exception as e:
+        logger.exception("Failed to send OTP email to %s: %s", email, e)
+        return False
 
 
 class UserViewSet(viewsets.ModelViewSet):

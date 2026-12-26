@@ -359,25 +359,23 @@ class CustomerGoogleAuthView(APIView):
     """
     Dedicated Customer API Endpoint: Google Authentication for Customer
     POST /api/v1/customer/google-auth/
+    Body: { "token": "<google_id_token>" }
     """
     def post(self, request):
-        token = request.data.get('token')
-        email = request.data.get('email')
-        first_name = request.data.get('first_name', '')
-        last_name = request.data.get('last_name', '')
+        from .google_auth import verify_google_id_token
 
-        if token:
-            try:
-                import jwt
-                decoded = jwt.decode(token, options={"verify_signature": False})
-                email = decoded.get('email', email)
-                first_name = decoded.get('given_name', first_name)
-                last_name = decoded.get('family_name', last_name)
-            except Exception:
-                pass
+        token = request.data.get('token') or request.data.get('credential')
+        if not token:
+            return Response({'error': 'Google ID token (token or credential) is required.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        if not email:
-            return Response({'error': 'Failed to extract email from Google auth payload.'}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            info = verify_google_id_token(token)
+        except ValueError as e:
+            return Response({'error': str(e)}, status=status.HTTP_401_UNAUTHORIZED)
+
+        email = info['email']
+        first_name = info['given_name'] or request.data.get('first_name', '')
+        last_name = info['family_name'] or request.data.get('last_name', '')
 
         user = User.objects.filter(email__iexact=email, role=CUSTOMER_ROLE).first()
 
@@ -394,12 +392,18 @@ class CustomerGoogleAuthView(APIView):
                 first_name=first_name,
                 last_name=last_name,
                 role=CUSTOMER_ROLE,
+                is_active=True,
                 is_verified=True,
-                is_email_verified=True
+                is_email_verified=True,
             )
+            logger.info("Customer created via Google Auth | user_id=%s email=%s", user.id, email)
+        elif not user.is_active:
+            user.is_active = True
+            user.save(update_fields=['is_active'])
 
         update_last_login(None, user)
         tokens = issue_tokens_for_user(user, request)
+        logger.info("Customer Google login successful | user_id=%s email=%s", user.id, email)
 
         return Response({
             'status': 'Customer Google authentication successful',
