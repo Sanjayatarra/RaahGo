@@ -112,33 +112,6 @@ class BookingViewSet(viewsets.ModelViewSet):
         return qs
 
     def create(self, request, *args, **kwargs):
-        # Enforce max_cancellations setting from Admin Settings
-        user = request.user
-        customer = None
-        if user and getattr(user, 'is_authenticated', False) and hasattr(user, 'id'):
-            customer = user
-        else:
-            cust_id = request.data.get('customer_id') or request.data.get('customer')
-            if cust_id:
-                from users.models import User
-                customer = User.objects.filter(id=cust_id).first()
-
-        if customer:
-            try:
-                max_cancels = int(SystemSetting.get_setting('max_cancellations', '3'))
-                today = timezone.now().date()
-                cancelled_today = Booking.objects.filter(
-                    customer=customer,
-                    status=Booking.BookingStatus.CANCELLED,
-                    created_at__date=today
-                ).count()
-                if cancelled_today >= max_cancels:
-                    return Response({
-                        'error': f'Daily cancellation limit of {max_cancels} rides reached for today. You cannot create new bookings at this time. Please contact support.'
-                    }, status=status.HTTP_403_FORBIDDEN)
-            except Exception:
-                pass
-
         return super().create(request, *args, **kwargs)
 
     # ── Active ride endpoint ────────────────────────────────────────────────

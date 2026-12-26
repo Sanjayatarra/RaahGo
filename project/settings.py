@@ -263,6 +263,7 @@ LOGGING = {
         'users': {'handlers': ['console', 'file'], 'level': 'INFO', 'propagate': False},
         'tracking': {'handlers': ['console', 'file'], 'level': 'INFO', 'propagate': False},
         'notifications': {'handlers': ['console', 'file'], 'level': 'INFO', 'propagate': False},
+        'services': {'handlers': ['console', 'file'], 'level': 'INFO', 'propagate': False},
     },
 }
 

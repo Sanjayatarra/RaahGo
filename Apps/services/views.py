@@ -1,7 +1,13 @@
+import logging
 import os
+import time
 import requests
 import math
 import random
+
+logger = logging.getLogger(__name__)
+_photon_down_until = 0.0
+_PHOTON_COOLDOWN_SECONDS = 60.0
 from django.http import HttpResponse, Http404
 from django.views.decorators.cache import cache_page
 from rest_framework import viewsets, status
@@ -125,12 +131,15 @@ class ServiceViewSet(viewsets.ModelViewSet):
         headers = {'User-Agent': 'RaahGo-Location-Service/1.0 (India)'}
         results = []
 
+        global _photon_down_until
         try:
+            if time.time() < _photon_down_until:
+                raise ConnectionError("Photon cooldown active")
             url = f"https://photon.komoot.io/api/?q={query}&limit=12&bbox={INDIA_BBOX}&lang=en"
             if user_lat and user_lon:
                 url += f"&lat={user_lat}&lon={user_lon}"
 
-            resp = requests.get(url, headers=headers, timeout=5)
+            resp = requests.get(url, headers=headers, timeout=2)
             if resp.status_code == 200:
                 data = resp.json()
                 features = data.get('features', [])
@@ -218,8 +227,11 @@ class ServiceViewSet(viewsets.ModelViewSet):
                         'distanceKm': dist_km,
                         'coordinates': coords
                     })
+        except ConnectionError:
+            pass
         except Exception as e:
-            print(f"[Backend Location Photon Search Error]: {e}")
+            _photon_down_until = time.time() + _PHOTON_COOLDOWN_SECONDS
+            logger.warning("Photon search unavailable (%s). Falling back to Nominatim for %.0fs.", e, _PHOTON_COOLDOWN_SECONDS)
 
         # Fallback to OpenStreetMap Nominatim if Photon returns no results
         if not results:
