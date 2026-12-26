@@ -109,10 +109,11 @@ def issue_tokens_for_user(user, request=None) -> dict:
     refresh = RefreshToken.for_user(user)
     # Embed nonce in BOTH tokens so refresh carries it too
     refresh['snonce'] = nonce
-    refresh.access_token['snonce'] = nonce
+    access = refresh.access_token
+    access['snonce'] = nonce
 
     return {
-        'access': str(refresh.access_token),
+        'access': str(access),
         'refresh': str(refresh),
     }
 

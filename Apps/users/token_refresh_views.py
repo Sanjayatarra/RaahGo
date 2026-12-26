@@ -13,6 +13,8 @@ class SingleDeviceTokenRefreshSerializer(TokenRefreshSerializer):
         token_nonce = refresh.get('snonce')
         user_id = refresh.get('user_id')
 
+        access = refresh.access_token
+
         if user_id:
             user = User.objects.filter(id=user_id).first()
             if user:
@@ -21,11 +23,11 @@ class SingleDeviceTokenRefreshSerializer(TokenRefreshSerializer):
                         'Session expired. Your account was logged in on another device. Please log in again.',
                         code='session_superseded',
                     )
-                # Keep snonce in refreshed access token
+                # Keep snonce in the exact refreshed access token instance
                 if user.session_nonce:
-                    refresh.access_token['snonce'] = user.session_nonce
+                    access['snonce'] = user.session_nonce
 
-        return {'access': str(refresh.access_token)}
+        return {'access': str(access)}
 
 
 class SingleDeviceTokenRefreshView(TokenRefreshView):
