@@ -1,6 +1,7 @@
 import getpass
 import re
 import uuid
+from django.contrib.auth.hashers import make_password
 from django.core.exceptions import ValidationError
 from django.core.management.base import BaseCommand, CommandError
 from django.core.validators import validate_email
@@ -88,7 +89,7 @@ class Command(BaseCommand):
             email=email,
             username=username,
             phone_number=phone,
-            password=password,
+            password=make_password(password),
             role=User.RoleChoices.SUPER_ADMIN,
             is_active=True,
             is_verified=True,
