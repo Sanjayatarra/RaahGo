@@ -93,7 +93,7 @@ require_tmux() {
 
 # Helper to build the shell command run inside backend tmux windows
 backend_env_prefix() {
-    local prefix="cd \"$SCRIPT_DIR\""
+    local prefix="cd \"$SCRIPT_DIR\" && export PYTHONUNBUFFERED=1"
     if [ -f "$SCRIPT_DIR/.env" ]; then
         prefix="$prefix && set -a && source \"$SCRIPT_DIR/.env\" && set +a"
     fi

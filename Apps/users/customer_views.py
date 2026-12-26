@@ -76,7 +76,7 @@ class CustomerSendOTPView(APIView):
             expires_at=expires_at
         )
 
-        print(f"\n[CUSTOMER API OTP GENERATED] Target: {email or phone_number} | Code: {otp_code}")
+        print(f"\n[CUSTOMER API OTP GENERATED] Target: {email or phone_number} | Code: {otp_code}", flush=True)
 
         if email:
             send_otp_email(email, otp_code)
@@ -214,6 +214,8 @@ class CustomerSignupView(APIView):
             purpose=OTPVerification.PurposeChoices.REGISTER,
             expires_at=expires_at
         )
+
+        print(f"\n[CUSTOMER SIGNUP OTP GENERATED] Target: {email or phone_number} | Code: {otp_code}", flush=True)
 
         if email:
             send_otp_email(email, otp_code)
