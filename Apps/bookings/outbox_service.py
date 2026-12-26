@@ -157,7 +157,8 @@ class OutboxService:
             # 3. Event: no_driver_available
             # ──────────────────────────────────────────────────────────────────
             elif event_type == 'no_driver_available':
-                customer_id = str(payload.get('customer_id'))
+                raw_cid = payload.get('customer_id')
+                customer_id = str(raw_cid) if raw_cid else None
                 if channel_layer and customer_id:
                     async_to_sync(channel_layer.group_send)(
                         f"customer_{customer_id}",
@@ -167,15 +168,16 @@ class OutboxService:
                         }
                     )
                 # Send FCM push
-                try:
-                    from users.models import User
-                    customer_user = User.objects.filter(customer__id=customer_id).first() or User.objects.filter(id=customer_id).first()
-                    booking_id = payload.get('booking_id') or payload.get('ride_id')
-                    booking_obj = Booking.objects.filter(id=booking_id).first()
-                    if customer_user and booking_obj:
-                        FCMNotificationService.send_customer_no_driver_found(customer_user, booking_obj)
-                except Exception as fcm_err:
-                    logger.warning(f"[Outbox FCM] Error sending no_driver_available push: {fcm_err}")
+                if customer_id:
+                    try:
+                        from users.models import User
+                        customer_user = User.objects.filter(customer__id=customer_id).first() or User.objects.filter(id=customer_id).first()
+                        booking_id = payload.get('booking_id') or payload.get('ride_id')
+                        booking_obj = Booking.objects.filter(id=booking_id).first()
+                        if customer_user and booking_obj:
+                            FCMNotificationService.send_customer_no_driver_found(customer_user, booking_obj)
+                    except Exception as fcm_err:
+                        logger.warning(f"[Outbox FCM] Error sending no_driver_available push: {fcm_err}")
 
             # ──────────────────────────────────────────────────────────────────
             # 4. Event: ride_cancelled
@@ -192,18 +194,18 @@ class OutboxService:
                     for off in offers:
                         if off.reservation_token:
                             RedisPresenceService.release_driver_reservation(p_did, off.reservation_token)
-                    if channel_layer:
-                        async_to_sync(channel_layer.group_send)(
-                            f"driver_{p_did}",
-                            {
-                                'type': 'offer_closed',
-                                'payload': {
-                                    'offer_id': str(off.id) if offers else '',
-                                    'ride_id': str(ride_id),
-                                    'reason': 'ride_cancelled'
+                        if channel_layer:
+                            async_to_sync(channel_layer.group_send)(
+                                f"driver_{p_did}",
+                                {
+                                    'type': 'offer_closed',
+                                    'payload': {
+                                        'offer_id': str(off.id),
+                                        'ride_id': str(ride_id),
+                                        'reason': 'ride_cancelled'
+                                    }
                                 }
-                            }
-                        )
+                            )
 
                 if driver_id:
                     RedisPresenceService.set_driver_available(str(driver_id))

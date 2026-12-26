@@ -42,17 +42,37 @@ class MatchingService:
     def start_matching_for_booking(cls, booking_id: str):
         """
         Entry point called when a customer requests a ride.
-        Spawns an asynchronous background worker thread to execute the matching cycle
-        so the HTTP response returns immediately.
+        Uses a Redis NX lock so only ONE dispatch loop runs per booking at a time.
         """
+        booking_id_str = str(booking_id)
+        lock_key = f"dispatch:lock:{booking_id_str}"
+        redis_client = None
+        lock_acquired = False
+        try:
+            redis_client = get_redis_client()
+            lock_acquired = bool(redis_client.set(lock_key, "1", nx=True, ex=90))
+            if not lock_acquired:
+                return None
+        except Exception as e:
+            logger.warning(f"[MatchingEngine] Redis lock unavailable for {booking_id_str}: {e}")
+
+        def _locked_dispatch():
+            try:
+                cls.run_dispatch_loop(booking_id_str)
+            finally:
+                if lock_acquired and redis_client is not None:
+                    try:
+                        redis_client.delete(lock_key)
+                    except Exception:
+                        pass
+
         thread = threading.Thread(
-            target=cls.run_dispatch_loop,
-            args=(str(booking_id),),
+            target=_locked_dispatch,
             daemon=True,
-            name=f"dispatch-booking-{booking_id[:8]}"
+            name=f"dispatch-booking-{booking_id_str[:8]}"
         )
         thread.start()
-        logger.info(f"[MatchingEngine] Launched background dispatch worker for Booking {booking_id}")
+        logger.info(f"[MatchingEngine] Launched background dispatch worker for Booking {booking_id_str}")
         return thread
 
     @classmethod
@@ -316,6 +336,7 @@ class MatchingService:
                 payload={
                     'booking_id': str(booking.id),
                     'booking_number': str(booking.booking_number),
+                    'customer_id': str(booking.customer_id) if booking.customer_id else None,
                     'message': 'No captain found in your area. Please try requesting again.'
                 }
             )

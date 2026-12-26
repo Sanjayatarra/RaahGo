@@ -149,6 +149,13 @@ class DriverSocketConsumer(AsyncJsonWebsocketConsumer):
             'data': event['payload']
         })
 
+    async def ride_completed(self, event):
+        """Dispatched when the active ride is completed."""
+        await self.send_json({
+            'event': 'ride_completed',
+            'data': event['payload']
+        })
+
 
 class CustomerSocketConsumer(AsyncJsonWebsocketConsumer):
     """
@@ -208,11 +215,20 @@ class CustomerSocketConsumer(AsyncJsonWebsocketConsumer):
         elif msg_type == 'track_ride':
             ride_id = content.get('ride_id')
             if ride_id:
+                is_owner = await self._is_customer_booking(ride_id)
+                if not is_owner:
+                    await self.send_json({'event': 'error', 'message': 'Unauthorized to track this ride.'})
+                    return
                 if self.active_ride_group:
                     await self.channel_layer.group_discard(self.active_ride_group, self.channel_name)
                 self.active_ride_group = f"ride_{ride_id}"
                 await self.channel_layer.group_add(self.active_ride_group, self.channel_name)
                 await self.send_json({'event': 'track_ride_ack', 'ride_id': ride_id})
+
+    @database_sync_to_async
+    def _is_customer_booking(self, ride_id):
+        from bookings.models import Booking
+        return Booking.objects.filter(id=ride_id, customer_id=self.customer_id).exists()
 
     # ──────────────────────────────────────────────────────────────────────────
     # Handlers for Messages Dispatched to Customer Group / Ride Group

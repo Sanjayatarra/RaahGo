@@ -1,6 +1,9 @@
+import logging
 import random
 from django.utils import timezone
 from datetime import timedelta
+
+logger = logging.getLogger(__name__)
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
@@ -76,6 +79,7 @@ class CustomerSendOTPView(APIView):
             expires_at=expires_at
         )
 
+        logger.info("Customer OTP generated | target=%s purpose=%s code=%s", email or phone_number, purpose, otp_code)
         print(f"\n[CUSTOMER API OTP GENERATED] Target: {email or phone_number} | Code: {otp_code}", flush=True)
 
         if email:
@@ -215,6 +219,7 @@ class CustomerSignupView(APIView):
             expires_at=expires_at
         )
 
+        logger.info("Customer signup OTP generated | target=%s user_id=%s code=%s", email or phone_number, user.id, otp_code)
         print(f"\n[CUSTOMER SIGNUP OTP GENERATED] Target: {email or phone_number} | Code: {otp_code}", flush=True)
 
         if email:
@@ -276,6 +281,7 @@ class CustomerVerifySignupOTPView(APIView):
             user.is_verified = True
             user.is_active = True
             user.save()
+            logger.info("Customer signup verified & activated | user_id=%s target=%s", user.id, email or phone_number)
 
             update_last_login(None, user)
             tokens = issue_tokens_for_user(user, request)

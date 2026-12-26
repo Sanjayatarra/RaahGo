@@ -230,3 +230,39 @@ CHANNEL_LAYERS = {
     },
 }
 
+# ==============================================================================
+# Logging Configuration
+# ==============================================================================
+LOG_DIR = BASE_DIR / 'logs'
+LOG_DIR.mkdir(parents=True, exist_ok=True)
+
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'formatters': {
+        'standard': {
+            'format': '[%(asctime)s] %(levelname)s %(name)s: %(message)s',
+            'datefmt': '%Y-%m-%d %H:%M:%S',
+        },
+    },
+    'handlers': {
+        'console': {
+            'class': 'logging.StreamHandler',
+            'formatter': 'standard',
+        },
+        'file': {
+            'class': 'logging.FileHandler',
+            'filename': str(LOG_DIR / 'raahgo.log'),
+            'formatter': 'standard',
+            'encoding': 'utf-8',
+        },
+    },
+    'loggers': {
+        'bookings': {'handlers': ['console', 'file'], 'level': 'INFO', 'propagate': False},
+        'drivers': {'handlers': ['console', 'file'], 'level': 'INFO', 'propagate': False},
+        'users': {'handlers': ['console', 'file'], 'level': 'INFO', 'propagate': False},
+        'tracking': {'handlers': ['console', 'file'], 'level': 'INFO', 'propagate': False},
+        'notifications': {'handlers': ['console', 'file'], 'level': 'INFO', 'propagate': False},
+    },
+}
+

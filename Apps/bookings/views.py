@@ -1,3 +1,4 @@
+import logging
 import os
 import math
 import random
@@ -7,6 +8,8 @@ from rest_framework import viewsets, status, permissions
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from django.utils import timezone
+
+logger = logging.getLogger(__name__)
 
 from .models import Booking, RideDetail, ParcelDetail, MovingDetail, BookingTracking
 from .serializers import (
@@ -357,6 +360,9 @@ class BookingViewSet(viewsets.ModelViewSet):
             kwargs['service'] = service
         if not serializer.validated_data.get('vehicle_type'):
             kwargs['vehicle_type'] = vehicle_type
+        if not serializer.validated_data.get('ride_pin'):
+            import random
+            kwargs['ride_pin'] = f"{random.randint(1000, 9999)}"
 
         booking = serializer.save(**kwargs)
 
@@ -374,6 +380,15 @@ class BookingViewSet(viewsets.ModelViewSet):
             status=booking.status,
             remarks="Booking created, searching for driver."
         )
+
+        # Trigger matching engine asynchronously after DB commit
+        from django.db import transaction
+        from bookings.matching_service import MatchingService
+        logger.info(
+            "Booking created | booking=%s id=%s customer=%s vehicle_type=%s status=%s",
+            booking.booking_number, booking.id, booking.customer_id, booking.vehicle_type_id, booking.status
+        )
+        transaction.on_commit(lambda: MatchingService.start_matching_for_booking(booking.id))
 
     @action(detail=False, methods=['post'])
     def calculate_fare(self, request):
@@ -398,99 +413,142 @@ class BookingViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'])
     def accept(self, request, pk=None):
-        booking = self.get_object()
-        driver_id = request.data.get('driver_id')
-        
+        from django.db import transaction
         from drivers.models import Driver
-        driver = None
-        if driver_id:
-            driver = Driver.objects.filter(id=driver_id).first()
-        if not driver:
-            driver = Driver.objects.first()
 
-        if driver:
+        driver_id = request.data.get('driver_id')
+        if not driver_id:
+            return Response({'error': 'driver_id is required.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        with transaction.atomic():
+            booking = Booking.objects.select_for_update().filter(id=pk).first()
+            if not booking:
+                return Response({'error': 'Booking not found.'}, status=status.HTTP_404_NOT_FOUND)
+            if booking.status != Booking.BookingStatus.SEARCHING:
+                return Response({'error': f'Booking is no longer available (status: {booking.status}).'}, status=status.HTTP_409_CONFLICT)
+
+            driver = Driver.objects.select_for_update().filter(id=driver_id).first()
+            if not driver:
+                return Response({'error': 'Driver not found.'}, status=status.HTTP_404_NOT_FOUND)
+
             booking.driver = driver
+            booking.status = Booking.BookingStatus.ACCEPTED
+            booking.save(update_fields=['driver', 'status', 'updated_at'])
 
-        booking.status = Booking.BookingStatus.ACCEPTED
-        booking.save()
+            driver.is_available = False
+            driver.active_ride = booking
+            driver.save(update_fields=['is_available', 'active_ride'])
 
-        BookingTracking.objects.create(
-            booking=booking,
-            status=booking.status,
-            remarks=f"Accepted by driver {driver.user.first_name if (driver and driver.user) else ''}"
-        )
+            BookingTracking.objects.create(
+                booking=booking,
+                status=booking.status,
+                remarks=f"Accepted by driver {driver.user.first_name if (driver and driver.user) else ''}"
+            )
+            logger.info("Booking accepted | booking=%s driver=%s", booking.booking_number, driver.id)
         return Response(BookingSerializer(booking).data, status=status.HTTP_200_OK)
 
     @action(detail=True, methods=['post'])
     def start_trip(self, request, pk=None):
         booking = self.get_object()
-        entered_pin = str(request.data.get('pin', '')).strip()
-        expected_pin = str(booking.ride_pin or '4829').strip()
+        if booking.status not in [Booking.BookingStatus.ACCEPTED, Booking.BookingStatus.ARRIVED]:
+            logger.warning("Start trip rejected (invalid status) | booking=%s status=%s", booking.booking_number, booking.status)
+            return Response({'error': f'Cannot start trip from status {booking.status}.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        if entered_pin != expected_pin:
+        entered_pin = str(request.data.get('pin', '')).strip()
+        expected_pin = str(booking.ride_pin or '').strip()
+
+        if not expected_pin or entered_pin != expected_pin:
+            logger.warning("Start trip rejected (invalid PIN) | booking=%s", booking.booking_number)
             return Response({
                 'error': f'Incorrect PIN "{entered_pin}". Please ask customer for correct 4-digit PIN.'
             }, status=status.HTTP_400_BAD_REQUEST)
 
         booking.status = Booking.BookingStatus.IN_TRIP
-        booking.save()
+        booking.save(update_fields=['status', 'updated_at'])
 
         BookingTracking.objects.create(
             booking=booking,
             status=booking.status,
             remarks=f"Trip started - Customer PIN {entered_pin} verified successfully"
         )
+        logger.info("Trip started | booking=%s driver=%s", booking.booking_number, booking.driver_id)
         return Response(BookingSerializer(booking).data, status=status.HTTP_200_OK)
 
     @action(detail=True, methods=['post'])
     def complete(self, request, pk=None):
-        booking = self.get_object()
-        booking.status = Booking.BookingStatus.COMPLETED
-        booking.payment_status = Booking.PaymentStatus.PAID
-        booking.save()
+        from django.db import transaction
+        with transaction.atomic():
+            booking = Booking.objects.select_for_update().filter(id=pk).first()
+            if not booking:
+                return Response({'error': 'Booking not found.'}, status=status.HTTP_404_NOT_FOUND)
+            if booking.status != Booking.BookingStatus.IN_TRIP:
+                logger.warning("Complete trip rejected (invalid status) | booking=%s status=%s", booking.booking_number, booking.status)
+                return Response({'error': f'Cannot complete trip from status {booking.status}.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        BookingTracking.objects.create(
-            booking=booking,
-            status=booking.status,
-            remarks="Trip completed successfully"
-        )
+            booking.status = Booking.BookingStatus.COMPLETED
+            booking.save(update_fields=['status', 'updated_at'])
+
+            BookingTracking.objects.create(
+                booking=booking,
+                status=booking.status,
+                remarks="Trip completed successfully"
+            )
+            logger.info("Trip completed | booking=%s driver=%s total_fare=%s", booking.booking_number, booking.driver_id, booking.total_fare)
         return Response({'status': 'Trip completed'}, status=status.HTTP_200_OK)
 
     @action(detail=True, methods=['post'])
     def cancel(self, request, pk=None):
-        booking = self.get_object()
+        from django.db import transaction
         reason = request.data.get('reason', 'Cancelled by user')
-        booking.status = Booking.BookingStatus.CANCELLED
-        booking.save()
-
-        # Enforce Auto-Refund from Admin Settings
         refund_msg = ""
-        try:
-            auto_refund_enabled = str(SystemSetting.get_setting('auto_refund', 'false')).lower() == 'true'
-            if auto_refund_enabled and booking.customer and booking.estimated_fare:
-                if booking.payment_status in [Booking.PaymentStatus.PAID, Booking.PaymentStatus.COMPLETED]:
-                    from wallets.models import Wallet, WalletTransaction
-                    wallet, _ = Wallet.objects.get_or_create(user=booking.customer)
-                    wallet.balance += booking.estimated_fare
-                    wallet.save()
-                    WalletTransaction.objects.create(
-                        wallet=wallet,
-                        amount=booking.estimated_fare,
-                        transaction_type=WalletTransaction.TransactionType.CREDIT,
-                        description=f"Auto-refund for cancelled booking #{booking.id}",
-                        reference_id=str(booking.id)
-                    )
-                    booking.payment_status = Booking.PaymentStatus.REFUNDED
-                    booking.save()
-                    refund_msg = f" (₹{booking.estimated_fare} refunded to customer wallet)"
-        except Exception as e:
-            print(f"[Auto-Refund Error]: {e}")
 
-        BookingTracking.objects.create(
-            booking=booking,
-            status=booking.status,
-            remarks=f"Cancelled: {reason}{refund_msg}"
-        )
+        with transaction.atomic():
+            booking = Booking.objects.select_for_update().filter(id=pk).first()
+            if not booking:
+                return Response({'error': 'Booking not found.'}, status=status.HTTP_404_NOT_FOUND)
+            if booking.status in [Booking.BookingStatus.COMPLETED, Booking.BookingStatus.CANCELLED]:
+                return Response({'error': f'Cannot cancel booking in status {booking.status}.'}, status=status.HTTP_400_BAD_REQUEST)
+
+            booking.status = Booking.BookingStatus.CANCELLED
+            booking.save(update_fields=['status', 'updated_at'])
+
+            # Free assigned driver if any
+            if booking.driver:
+                from drivers.models import Driver
+                d = Driver.objects.select_for_update().filter(id=booking.driver_id).first()
+                if d and d.active_ride_id == booking.id:
+                    d.active_ride = None
+                    d.is_available = True
+                    d.save(update_fields=['active_ride', 'is_available'])
+
+            # Enforce Auto-Refund from Admin Settings
+            try:
+                auto_refund_enabled = str(SystemSetting.get_setting('auto_refund', 'false')).lower() == 'true'
+                if auto_refund_enabled and booking.customer and booking.total_fare:
+                    if booking.payment_status == Booking.PaymentStatus.PAID:
+                        from wallets.models import Wallet, WalletTransaction
+                        wallet, _ = Wallet.objects.select_for_update().get_or_create(user=booking.customer)
+                        wallet.balance += booking.total_fare
+                        wallet.save(update_fields=['balance'])
+                        WalletTransaction.objects.create(
+                            wallet=wallet,
+                            amount=booking.total_fare,
+                            transaction_type=WalletTransaction.TransactionType.CREDIT,
+                            description=f"Auto-refund for cancelled booking #{booking.booking_number}",
+                            reference_id=str(booking.id)
+                        )
+                        booking.payment_status = Booking.PaymentStatus.REFUNDED
+                        booking.save(update_fields=['payment_status', 'updated_at'])
+                        refund_msg = f" (₹{booking.total_fare} refunded to customer wallet)"
+            except Exception as e:
+                logger.exception("Auto-refund failed | booking=%s error=%s", booking.booking_number, e)
+
+            BookingTracking.objects.create(
+                booking=booking,
+                status=booking.status,
+                remarks=f"Cancelled: {reason}{refund_msg}"
+            )
+            logger.info("Booking cancelled | booking=%s reason=%s%s", booking.booking_number, reason, refund_msg)
         return Response(BookingSerializer(booking).data, status=status.HTTP_200_OK)
 
     @action(detail=True, methods=['post'])

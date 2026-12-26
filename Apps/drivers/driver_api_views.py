@@ -1,3 +1,4 @@
+import logging
 import random
 from decimal import Decimal
 from django.utils import timezone
@@ -5,6 +6,8 @@ from django.db.models import Q, Sum, Count, Avg
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status, permissions
+
+logger = logging.getLogger(__name__)
 
 from django.db import transaction
 from django.core.files.storage import default_storage
@@ -194,8 +197,8 @@ class DriverRegisterView(APIView):
             user=user,
             defaults={
                 'license_number': license_number,
-                'approval_status': Driver.ApprovalStatus.APPROVED,
-                'availability_status': Driver.AvailabilityStatus.ONLINE,
+                'approval_status': Driver.ApprovalStatus.PENDING,
+                'availability_status': Driver.AvailabilityStatus.OFFLINE,
                 'rating': Decimal('5.00'),
                 'operating_address': operating_address,
                 'service_city': service_city,
@@ -209,6 +212,10 @@ class DriverRegisterView(APIView):
         if operating_pincode:
             driver.operating_pincode = operating_pincode
         driver.save()
+        logger.info(
+            "Driver registered | driver=%s user=%s approval_status=%s availability=%s",
+            driver.id, user.id, driver.approval_status, driver.availability_status
+        )
 
         # Update UserAddress record
         if operating_address or service_city:
@@ -242,7 +249,7 @@ class DriverRegisterView(APIView):
                 'year': 2024,
                 'color': 'Black',
                 'is_active': True,
-                'is_approved': True 
+                'is_approved': False
             }
         )
 
@@ -1371,7 +1378,7 @@ class DriverActiveOfferView(APIView):
                 },
                 'estimated_fare': float(b.total_fare),
                 'distance_km': float(b.distance_km) if b.distance_km else None,
-                'customer_name': b.customer.user.get_full_name() if (b.customer and b.customer.user) else 'Rider',
+                'customer_name': b.customer.get_full_name() if b.customer else 'Rider',
                 'created_at': offer.created_at.isoformat(),
             }
         }, status=status.HTTP_200_OK)
@@ -1438,19 +1445,29 @@ class DriverRideArrivedView(APIView):
     permission_classes = [permissions.AllowAny]
 
     def post(self, request, ride_id):
-        booking = Booking.objects.filter(id=ride_id).first()
-        if not booking:
-            return Response({'error': 'Ride not found'}, status=status.HTTP_404_NOT_FOUND)
+        driver = get_driver_from_request(request)
+        if not driver:
+            return Response({'error': 'Driver not found'}, status=status.HTTP_404_NOT_FOUND)
 
-        wait_time = int(SystemSetting.get_setting('driver_wait_time', '5'))
-        booking.status = Booking.BookingStatus.ARRIVED
-        booking.save()
+        with transaction.atomic():
+            booking = Booking.objects.select_for_update().filter(id=ride_id).first()
+            if not booking:
+                return Response({'error': 'Ride not found'}, status=status.HTTP_404_NOT_FOUND)
+            if booking.driver_id != driver.id:
+                return Response({'error': 'You are not assigned to this ride.'}, status=status.HTTP_403_FORBIDDEN)
+            if booking.status != Booking.BookingStatus.ACCEPTED:
+                return Response({'error': f'Cannot mark arrived from status {booking.status}.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        BookingTracking.objects.create(
-            booking=booking,
-            status=Booking.BookingStatus.ARRIVED,
-            remarks=f"Captain arrived at pickup location. Free waiting window is {wait_time} minutes."
-        )
+            wait_time = int(SystemSetting.get_setting('driver_wait_time', '5'))
+            booking.status = Booking.BookingStatus.ARRIVED
+            booking.save(update_fields=['status', 'updated_at'])
+
+            BookingTracking.objects.create(
+                booking=booking,
+                status=Booking.BookingStatus.ARRIVED,
+                remarks=f"Captain arrived at pickup location. Free waiting window is {wait_time} minutes."
+            )
+            logger.info("Driver arrived | booking=%s driver=%s", booking.booking_number, driver.id)
         return Response(BookingSerializer(booking).data, status=status.HTTP_200_OK)
 
 
@@ -1458,22 +1475,34 @@ class DriverRideStartView(APIView):
     permission_classes = [permissions.AllowAny]
 
     def post(self, request, ride_id):
-        booking = Booking.objects.filter(id=ride_id).first()
-        if not booking:
-            return Response({'error': 'Ride not found'}, status=status.HTTP_404_NOT_FOUND)
+        driver = get_driver_from_request(request)
+        if not driver:
+            return Response({'error': 'Driver not found'}, status=status.HTTP_404_NOT_FOUND)
 
-        pin = request.data.get('pin', '').strip()
-        if booking.ride_pin and pin != booking.ride_pin:
-            return Response({'error': 'Incorrect PIN. Please ask customer for correct 4-digit PIN.'}, status=status.HTTP_400_BAD_REQUEST)
+        with transaction.atomic():
+            booking = Booking.objects.select_for_update().filter(id=ride_id).first()
+            if not booking:
+                return Response({'error': 'Ride not found'}, status=status.HTTP_404_NOT_FOUND)
+            if booking.driver_id != driver.id:
+                return Response({'error': 'You are not assigned to this ride.'}, status=status.HTTP_403_FORBIDDEN)
+            if booking.status not in [Booking.BookingStatus.ACCEPTED, Booking.BookingStatus.ARRIVED]:
+                return Response({'error': f'Cannot start ride from status {booking.status}.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        booking.status = Booking.BookingStatus.IN_TRIP
-        booking.save()
+            pin = str(request.data.get('pin', '')).strip()
+            expected_pin = str(booking.ride_pin or '').strip()
+            if not expected_pin or pin != expected_pin:
+                logger.warning("Driver start rejected (invalid PIN) | booking=%s driver=%s", booking.booking_number, driver.id)
+                return Response({'error': 'Incorrect PIN. Please ask customer for correct 4-digit PIN.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        BookingTracking.objects.create(
-            booking=booking,
-            status=Booking.BookingStatus.IN_TRIP,
-            remarks=f"Trip started - Customer PIN {pin} verified successfully"
-        )
+            booking.status = Booking.BookingStatus.IN_TRIP
+            booking.save(update_fields=['status', 'updated_at'])
+
+            BookingTracking.objects.create(
+                booking=booking,
+                status=Booking.BookingStatus.IN_TRIP,
+                remarks=f"Trip started - Customer PIN {pin} verified successfully"
+            )
+            logger.info("Driver started ride | booking=%s driver=%s", booking.booking_number, driver.id)
         return Response(BookingSerializer(booking).data, status=status.HTTP_200_OK)
 
 
@@ -1481,18 +1510,23 @@ class DriverRideCompleteView(APIView):
     permission_classes = [permissions.AllowAny]
 
     def post(self, request, ride_id):
+        driver = get_driver_from_request(request)
+        if not driver:
+            return Response({'error': 'Driver not found'}, status=status.HTTP_404_NOT_FOUND)
+
         with transaction.atomic():
             booking = Booking.objects.select_for_update().filter(id=ride_id).first()
             if not booking:
                 return Response({'error': 'Ride not found'}, status=status.HTTP_404_NOT_FOUND)
+            if booking.driver_id != driver.id:
+                return Response({'error': 'You are not assigned to this ride.'}, status=status.HTTP_403_FORBIDDEN)
+            if booking.status != Booking.BookingStatus.IN_TRIP:
+                return Response({'error': f'Cannot complete ride from status {booking.status}.'}, status=status.HTTP_400_BAD_REQUEST)
 
-            locked_driver = None
-            if booking.driver:
-                locked_driver = Driver.objects.select_for_update().filter(id=booking.driver.id).first()
+            locked_driver = Driver.objects.select_for_update().filter(id=booking.driver.id).first()
 
             booking.status = Booking.BookingStatus.COMPLETED
-            booking.payment_status = Booking.PaymentStatus.PAID
-            booking.save(update_fields=['status', 'payment_status'])
+            booking.save(update_fields=['status', 'updated_at'])
 
             if locked_driver:
                 locked_driver.is_available = True
@@ -1501,16 +1535,19 @@ class DriverRideCompleteView(APIView):
                 locked_driver.total_trips += 1
                 locked_driver.save(update_fields=['is_available', 'active_ride', 'availability_status', 'total_trips'])
 
-                # Credit driver wallet
-                wallet, _ = Wallet.objects.get_or_create(user=locked_driver.user)
-                wallet.balance += booking.total_fare
+                # Deduct platform commission before crediting driver wallet
+                commission_pct = Decimal(str(SystemSetting.get_setting('platform_commission_percent', '10')))
+                net_fare = (booking.total_fare * (Decimal('100') - commission_pct) / Decimal('100')).quantize(Decimal('0.01'))
+
+                wallet, _ = Wallet.objects.select_for_update().get_or_create(user=locked_driver.user)
+                wallet.balance += net_fare
                 wallet.save(update_fields=['balance'])
 
                 WalletTransaction.objects.create(
                     wallet=wallet,
-                    amount=booking.total_fare,
+                    amount=net_fare,
                     transaction_type=WalletTransaction.TransactionType.CREDIT,
-                    description=f"Earnings from Ride #{booking.booking_number}",
+                    description=f"Earnings from Ride #{booking.booking_number} (after {commission_pct}% commission)",
                     reference_id=str(booking.id)
                 )
 
@@ -1518,6 +1555,10 @@ class DriverRideCompleteView(APIView):
                 booking=booking,
                 status=Booking.BookingStatus.COMPLETED,
                 remarks="Trip completed successfully"
+            )
+            logger.info(
+                "Driver completed ride | booking=%s driver=%s total_fare=%s net_fare=%s commission_pct=%s",
+                booking.booking_number, driver.id, booking.total_fare, net_fare if locked_driver else None, commission_pct if locked_driver else None
             )
 
             OutboxService.create_message(

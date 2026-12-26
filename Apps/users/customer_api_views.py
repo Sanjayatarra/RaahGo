@@ -1,3 +1,4 @@
+import logging
 import random
 import urllib.request
 import urllib.parse
@@ -10,10 +11,13 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status, permissions
 
+logger = logging.getLogger(__name__)
+
 from django.db import transaction
 from users.models import User, UserAddress, OTPVerification, SystemSetting
 from drivers.models import Driver
 from vehicles.models import Vehicle, VehicleType
+from services.models import Service
 from bookings.models import Booking, RideDetail, ParcelDetail, MovingDetail, BookingTracking, RideOffer
 from bookings.serializers import BookingSerializer
 from bookings.outbox_service import OutboxService
@@ -502,13 +506,32 @@ class CustomerRidesView(APIView):
         dist_km = Decimal(str(request.data.get('distance_km', '5.0')))
         fare = Decimal(str(request.data.get('total_fare', request.data.get('base_fare', '65.0'))))
 
-        # Vehicle Type
+        # Vehicle Type & server-side fare computation
         v_type = VehicleType.objects.filter(name__iexact=v_type_name).first() or VehicleType.objects.first()
+        if not v_type:
+            return Response(
+                {'error': 'No vehicle type configured. Please ask admin to add VehicleTypes.'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        est_duration = int(request.data.get('estimated_duration_mins') or max(1, int(dist_km * 2)))
+        base_fare = v_type.base_fare + (dist_km * v_type.per_km_rate) + (Decimal(est_duration) * v_type.per_minute_rate)
+        tax_amount = (base_fare * Decimal('0.05')).quantize(Decimal('0.01'))
+        total_fare = (base_fare + tax_amount).quantize(Decimal('0.01'))
+
+        service = Service.objects.first()
+        if not service:
+            service = Service.objects.create(name='City Ride', is_active=True)
+
         pin = f"{random.randint(1000, 9999)}"
+        payment_method = request.data.get('payment_method') or Booking.PaymentMethod.COD
+        if payment_method not in Booking.PaymentMethod.values:
+            payment_method = Booking.PaymentMethod.COD
 
         booking = Booking.objects.create(
             booking_number=f"RG{random.randint(10000000, 99999999)}",
             customer=customer,
+            service=service,
             vehicle_type=v_type,
             pickup_address=p_addr,
             pickup_latitude=Decimal(str(p_lat)),
@@ -517,11 +540,12 @@ class CustomerRidesView(APIView):
             dropoff_latitude=Decimal(str(d_lat)),
             dropoff_longitude=Decimal(str(d_lng)),
             distance_km=dist_km,
-            estimated_duration_mins=int(dist_km * 2),
-            base_fare=fare,
-            total_fare=fare,
+            estimated_duration_mins=est_duration,
+            base_fare=base_fare.quantize(Decimal('0.01')),
+            tax_amount=tax_amount,
+            total_fare=total_fare,
             ride_pin=pin,
-            payment_method=request.data.get('payment_method', Booking.PaymentMethod.CASH),
+            payment_method=payment_method,
             status=Booking.BookingStatus.SEARCHING
         )
 
@@ -538,10 +562,14 @@ class CustomerRidesView(APIView):
         )
 
         # Asynchronously dispatch candidate search & ride offers in background
+        logger.info(
+            "Customer ride created | booking=%s id=%s customer=%s vehicle_type=%s fare=%s",
+            booking.booking_number, booking.id, customer.id, v_type.name, booking.total_fare
+        )
         try:
             MatchingService.start_matching_for_booking(booking.id)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.exception("Failed to start matching | booking=%s error=%s", booking.booking_number, e)
 
         return Response(BookingSerializer(booking).data, status=status.HTTP_201_CREATED)
 
