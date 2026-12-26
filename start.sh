@@ -108,6 +108,9 @@ run_migrations_and_static() {
     echo "[*] Running database migrations..."
     "$PYTHON_BIN" manage.py migrate --noinput 2>&1 | tee -a "$LOG_DIR/migrate.log"
 
+    echo "[*] Seeding default vehicle types..."
+    "$PYTHON_BIN" manage.py seed_vehicle_types 2>&1 | tee -a "$LOG_DIR/migrate.log"
+
     echo "[*] Collecting static files..."
     "$PYTHON_BIN" manage.py collectstatic --noinput 2>&1 | tee -a "$LOG_DIR/migrate.log"
 }

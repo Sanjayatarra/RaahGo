@@ -1811,6 +1811,10 @@ def _update_driver_vehicle_from_payload(driver, req_data, target_vehicle=None):
 
     if not v:
         if reg_num or make or model:
+            if not vtype_obj:
+                raise ValueError(
+                    "No vehicle type found. Please create at least one VehicleType (e.g. Bike, Auto, Cab) before adding or approving a vehicle."
+                )
             v = Vehicle(
                 driver=driver,
                 vehicle_type=vtype_obj,
@@ -1901,6 +1905,8 @@ class AdminDriverDocApproveView(APIView):
             })
         except DriverDocument.DoesNotExist:
             return Response({'error': 'Document not found'}, status=status.HTTP_404_NOT_FOUND)
+        except ValueError as ve:
+            return Response({'error': str(ve)}, status=status.HTTP_400_BAD_REQUEST)
         except Driver.DoesNotExist:
             return Response({'status': 'Document approved'})
 
@@ -1962,6 +1968,8 @@ class AdminDriverDocUpdateView(APIView):
             })
         except DriverDocument.DoesNotExist:
             return Response({'error': 'Document not found'}, status=status.HTTP_404_NOT_FOUND)
+        except ValueError as ve:
+            return Response({'error': str(ve)}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:
             return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -2036,6 +2044,8 @@ class AdminDriverDocRejectView(APIView):
             })
         except DriverDocument.DoesNotExist:
             return Response({'error': 'Document not found'}, status=status.HTTP_404_NOT_FOUND)
+        except ValueError as ve:
+            return Response({'error': str(ve)}, status=status.HTTP_400_BAD_REQUEST)
 
 
 class AdminDriverVehicleApproveView(APIView):
