@@ -274,6 +274,7 @@ class CustomerVerifySignupOTPView(APIView):
             if user.phone_number:
                 user.is_phone_verified = True
             user.is_verified = True
+            user.is_active = True
             user.save()
 
             update_last_login(None, user)
