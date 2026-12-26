@@ -458,7 +458,11 @@ class BookingViewSet(viewsets.ModelViewSet):
                 return Response({'error': f'Cannot complete trip from status {booking.status}.'}, status=status.HTTP_400_BAD_REQUEST)
 
             booking.status = Booking.BookingStatus.COMPLETED
-            booking.save(update_fields=['status', 'updated_at'])
+            update_fields = ['status', 'updated_at']
+            if booking.payment_method == Booking.PaymentMethod.COD:
+                booking.payment_status = Booking.PaymentStatus.PAID
+                update_fields.append('payment_status')
+            booking.save(update_fields=update_fields)
 
             BookingTracking.objects.create(
                 booking=booking,

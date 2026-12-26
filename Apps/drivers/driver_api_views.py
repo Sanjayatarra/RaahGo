@@ -1526,7 +1526,11 @@ class DriverRideCompleteView(APIView):
             locked_driver = Driver.objects.select_for_update().filter(id=booking.driver.id).first()
 
             booking.status = Booking.BookingStatus.COMPLETED
-            booking.save(update_fields=['status', 'updated_at'])
+            update_fields = ['status', 'updated_at']
+            if booking.payment_method == Booking.PaymentMethod.COD:
+                booking.payment_status = Booking.PaymentStatus.PAID
+                update_fields.append('payment_status')
+            booking.save(update_fields=update_fields)
 
             if locked_driver:
                 locked_driver.is_available = True
