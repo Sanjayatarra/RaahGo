@@ -361,7 +361,6 @@ class BookingViewSet(viewsets.ModelViewSet):
         if not serializer.validated_data.get('vehicle_type'):
             kwargs['vehicle_type'] = vehicle_type
         if not serializer.validated_data.get('ride_pin'):
-            import random
             kwargs['ride_pin'] = f"{random.randint(1000, 9999)}"
 
         booking = serializer.save(**kwargs)
