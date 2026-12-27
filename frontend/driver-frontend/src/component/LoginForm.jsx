@@ -25,7 +25,7 @@ export default function LoginForm({ onSuccess, onSwitchToSignup }) {
     if (window.google?.accounts?.id) {
       try {
         window.google.accounts.id.initialize({
-          client_id: "230188895926-tahfl2kalg.apps.googleusercontent.com",
+          client_id: import.meta.env.VITE_GOOGLE_CLIENT_ID,
           callback: handleGoogleResponse,
           auto_select: false,
           cancel_on_tap_outside: true,
@@ -84,7 +84,7 @@ export default function LoginForm({ onSuccess, onSwitchToSignup }) {
 
     if (window.google?.accounts?.id) {
       window.google.accounts.id.initialize({
-        client_id: "230188895926-tahfl2kalg.apps.googleusercontent.com",
+        client_id: import.meta.env.VITE_GOOGLE_CLIENT_ID,
         callback: handleGoogleResponse,
         auto_select: false,
         cancel_on_tap_outside: true,
