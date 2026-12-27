@@ -51,10 +51,14 @@ const SECTIONS = [
     { key: 'fcm_key', label: 'FCM Server Key', type: 'text', value: 'AAAA...' },
   ]},
   { key: 'maps', label: '🗺️ Maps', fields: [
-    { key: 'maps_provider', label: 'Maps Provider', type: 'select', value: 'openstreetmap', options: ['openstreetmap', 'google', 'cartodb'] },
-    { key: 'maps_api_key', label: 'Google Maps API Key', type: 'text', value: '', desc: 'Used when Maps Provider is set to google (no .env entry required)' },
+    { key: 'maps_provider', label: 'Primary Active Map Provider', type: 'select', value: 'openstreetmap', options: ['openstreetmap', 'google', 'cartodb'], desc: 'Which map provider is actively used across customer, driver & admin apps' },
+    { key: 'google_maps_enabled', label: 'Google Maps — Active', type: 'toggle', value: false, desc: 'Activate Google Maps, Google Places Autocomplete, Geocoding & Directions' },
+    { key: 'maps_api_key', label: 'Google Maps API Key (Credential)', type: 'text', value: '', desc: 'Stored in database — no .env entry required. Enable Places, Geocoding & Directions APIs in Google Cloud.' },
+    { key: 'osm_maps_enabled', label: 'OpenStreetMap — Active', type: 'toggle', value: true, desc: 'Activate OpenStreetMap (Photon / Nominatim) as primary or fallback provider' },
+    { key: 'osm_tile_url', label: 'OpenStreetMap Tile URL (optional)', type: 'text', value: '', desc: 'Optional custom tile URL template, e.g. https://tile.openstreetmap.org/{z}/{x}/{y}.png' },
+    { key: 'osm_user_agent', label: 'OpenStreetMap User-Agent (optional)', type: 'text', value: 'RaahGo-Location-Service/1.0 (India)', desc: 'Identifier header sent to OpenStreetMap APIs' },
     { key: 'location_suggestion_radius_km', label: 'Location Suggestion Radius (km)', type: 'number', value: 50, desc: 'Maximum distance from user coordinates to suggest locations' },
-    { key: 'geocoding_enabled', label: 'Geocoding Enabled', type: 'toggle', value: true },
+    { key: 'geocoding_enabled', label: 'Geocoding & Autocomplete Enabled', type: 'toggle', value: true },
   ]},
   { key: 'security', label: '🔒 Security', fields: [
     { key: '2fa_required', label: 'Require 2FA for Admins', type: 'toggle', value: true },

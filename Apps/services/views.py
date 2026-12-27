@@ -29,8 +29,13 @@ def _get_google_maps_key():
 
 
 def _is_google_maps_active():
-    provider = (SystemSetting.get_setting('maps_provider') or 'openstreetmap').lower()
-    return 'google' in provider and bool(_get_google_maps_key())
+    provider = get_runtime_setting('maps_provider', None, 'openstreetmap', cast=str).lower()
+    google_enabled = get_runtime_setting('google_maps_enabled', None, True, cast=bool)
+    return google_enabled and ('google' in provider) and bool(_get_google_maps_key())
+
+
+def _is_osm_active():
+    return get_runtime_setting('osm_maps_enabled', None, True, cast=bool)
 
 
 def _decode_google_polyline(polyline_str):
@@ -94,11 +99,15 @@ def tile_proxy_view(request, z, x, y):
             'User-Agent': 'RaahGo-Map-Service/1.0 (https://raahgo.com; contact@raahgo.com)'
         }
     else:
-        # Default OpenStreetMap
-        subdomain = random.choice(['a', 'b', 'c'])
-        tile_url = f"https://{subdomain}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+        # Default OpenStreetMap (supports optional custom tile URL from Admin)
+        custom_osm = get_runtime_setting('osm_tile_url', None, '', cast=str).strip()
+        if custom_osm:
+            tile_url = custom_osm.replace('{z}', str(z)).replace('{x}', str(x)).replace('{y}', str(y))
+        else:
+            subdomain = random.choice(['a', 'b', 'c'])
+            tile_url = f"https://{subdomain}.tile.openstreetmap.org/{z}/{x}/{y}.png"
         headers = {
-            'User-Agent': 'RaahGo-Map-Service/1.0 (https://raahgo.com; contact@raahgo.com)'
+            'User-Agent': get_runtime_setting('osm_user_agent', None, 'RaahGo-Map-Service/1.0 (https://raahgo.com; contact@raahgo.com)', cast=str)
         }
 
     try:
@@ -230,10 +239,69 @@ class ServiceViewSet(viewsets.ModelViewSet):
         headers = {'User-Agent': 'RaahGo-Location-Service/1.0 (India)'}
         results = []
 
-        # 0. Primary when Google Maps is active with API key: Google Places Text Search
+        # 0. Primary when Google Maps is active with API key: Google Places Autocomplete + Text Search
         if _is_google_maps_active():
+            g_key = _get_google_maps_key()
+            # 0a. Try Places Autocomplete first (best for partial text like "sitaram medi")
             try:
-                g_key = _get_google_maps_key()
+                ac_params = {
+                    'input': query,
+                    'key': g_key,
+                    'components': 'country:in',
+                    'language': 'en',
+                }
+                if user_lat and user_lon:
+                    ac_params['location'] = f"{user_lat},{user_lon}"
+                    ac_params['radius'] = int(get_runtime_setting('location_suggestion_radius_km', 'LOCATION_SUGGESTION_RADIUS_KM', 50, cast=float) * 1000)
+                ac_resp = requests.get(
+                    'https://maps.googleapis.com/maps/api/place/autocomplete/json',
+                    params=ac_params,
+                    timeout=5,
+                )
+                if ac_resp.status_code == 200:
+                    preds = ac_resp.json().get('predictions', [])[:6]
+                    for pred in preds:
+                        place_id = pred.get('place_id')
+                        if not place_id:
+                            continue
+                        det_resp = requests.get(
+                            'https://maps.googleapis.com/maps/api/place/details/json',
+                            params={'place_id': place_id, 'fields': 'name,formatted_address,geometry,types', 'key': g_key},
+                            timeout=4,
+                        )
+                        if det_resp.status_code != 200:
+                            continue
+                        det = det_resp.json().get('result', {})
+                        loc = det.get('geometry', {}).get('location', {})
+                        plat, plng = loc.get('lat'), loc.get('lng')
+                        if plat is None or plng is None:
+                            continue
+                        dist_km = 99999
+                        if user_lat and user_lon:
+                            try:
+                                dist_km = calculate_distance(float(user_lat), float(user_lon), float(plat), float(plng))
+                            except Exception:
+                                pass
+                        formatting = pred.get('structured_formatting') or {}
+                        title = formatting.get('main_text') or det.get('name') or ''
+                        subtitle = formatting.get('secondary_text') or det.get('formatted_address') or 'India'
+                        results.append({
+                            'title': title,
+                            'subtitle': subtitle,
+                            'icon': '📍',
+                            'tag': (det.get('types') or ['Location'])[0].replace('_', ' ').title(),
+                            'city': subtitle.split(',')[-2].strip() if ',' in subtitle else '',
+                            'distanceKm': dist_km,
+                            'coordinates': [float(plng), float(plat)],
+                        })
+                if results:
+                    results.sort(key=lambda r: r['distanceKm'])
+                    return Response(results, status=status.HTTP_200_OK)
+            except Exception as e:
+                logger.warning("Google Places Autocomplete failed (%s). Falling back to Text Search.", e)
+
+            # 0b. Fallback: Google Places Text Search
+            try:
                 g_params = {'query': query, 'key': g_key, 'region': 'in', 'language': 'en'}
                 if user_lat and user_lon:
                     g_params['location'] = f"{user_lat},{user_lon}"
@@ -272,6 +340,9 @@ class ServiceViewSet(viewsets.ModelViewSet):
                     return Response(results, status=status.HTTP_200_OK)
             except Exception as e:
                 logger.warning("Google Places search failed (%s). Falling back to Photon/Nominatim.", e)
+
+        if not _is_osm_active():
+            return Response([], status=status.HTTP_200_OK)
 
         global _photon_down_until
         try:
