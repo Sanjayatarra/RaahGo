@@ -498,9 +498,17 @@ class CustomerRidesView(APIView):
         p_lng = pickup_data.get('longitude') or request.data.get('pickup_longitude') or 77.0395
         p_addr = pickup_data.get('address') or request.data.get('pickup_address', 'Current Location')
 
-        d_lat = drop_data.get('latitude') or request.data.get('dropoff_latitude') or 28.5355
-        d_lng = drop_data.get('longitude') or request.data.get('dropoff_longitude') or 77.3910
-        d_addr = drop_data.get('address') or request.data.get('dropoff_address', 'Selected Destination')
+        d_lat = drop_data.get('latitude') if drop_data.get('latitude') is not None else request.data.get('dropoff_latitude')
+        d_lng = drop_data.get('longitude') if drop_data.get('longitude') is not None else request.data.get('dropoff_longitude')
+        d_addr = str(drop_data.get('address') or request.data.get('dropoff_address') or '').strip()
+
+        if not d_addr or d_lat in (None, '') or d_lng in (None, ''):
+            return Response({'error': 'Please select a valid destination point before booking.', 'code': 'INVALID_DESTINATION'}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            if float(d_lat) == 0.0 and float(d_lng) == 0.0:
+                raise ValueError('zero coords')
+        except (ValueError, TypeError):
+            return Response({'error': 'Invalid destination coordinates.', 'code': 'INVALID_DESTINATION'}, status=status.HTTP_400_BAD_REQUEST)
 
         # Enforce active custom ServiceArea polygon/circle geofence (managed in Admin)
         from services.geofence import check_service_area

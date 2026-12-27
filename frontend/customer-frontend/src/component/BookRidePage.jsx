@@ -712,8 +712,16 @@ export default function BookRidePage({ user, onLogout }) {
       setPickupError('');
     }
 
+    if (!pickupCoords || isNaN(Number(pickupCoords.lat)) || isNaN(Number(pickupCoords.lng))) {
+      setPickupError('Please select a valid pickup location (or enable GPS).');
+      hasErr = true;
+    }
+
     if (!destination || !destination.trim()) {
       setDestError('Please enter destination location');
+      hasErr = true;
+    } else if (!destCoords || isNaN(Number(destCoords.lat)) || isNaN(Number(destCoords.lng))) {
+      setDestError('Please select a valid destination point from the suggestions list.');
       hasErr = true;
     } else {
       setDestError('');
@@ -725,10 +733,10 @@ export default function BookRidePage({ user, onLogout }) {
     setBookingSuccess(false);
     const fareNum = calculateFare(selectedRide, currentDist);
 
-    const pLat = pickupCoords ? parseFloat(Number(pickupCoords.lat).toFixed(6)) : 28.613900;
-    const pLng = pickupCoords ? parseFloat(Number(pickupCoords.lng).toFixed(6)) : 77.209000;
-    const dLat = destCoords ? parseFloat(Number(destCoords.lat).toFixed(6)) : 28.535500;
-    const dLng = destCoords ? parseFloat(Number(destCoords.lng).toFixed(6)) : 77.391000;
+    const pLat = parseFloat(Number(pickupCoords.lat).toFixed(6));
+    const pLng = parseFloat(Number(pickupCoords.lng).toFixed(6));
+    const dLat = parseFloat(Number(destCoords.lat).toFixed(6));
+    const dLng = parseFloat(Number(destCoords.lng).toFixed(6));
     const distClean = currentDist ? parseFloat(Number(currentDist).toFixed(2)) : 5.00;
 
     const payload = {

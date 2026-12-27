@@ -375,10 +375,31 @@ class ServiceViewSet(viewsets.ModelViewSet):
             _photon_down_until = time.time() + _PHOTON_COOLDOWN_SECONDS
             logger.warning("Photon search unavailable (%s). Falling back to Nominatim for %.0fs.", e, _PHOTON_COOLDOWN_SECONDS)
 
-        # Fallback to OpenStreetMap Nominatim if Photon returns no results
-        if not results:
+        # Fallback / supplement with OpenStreetMap Nominatim (bounded near user_lat/user_lon when available)
+        if len(results) < 4:
             try:
-                nom_url = f"https://nominatim.openstreetmap.org/search?q={query}&format=json&addressdetails=1&limit=10&countrycodes=in"
+                radius_str = (
+                    SystemSetting.get_setting('location_suggestion_radius_km')
+                    or SystemSetting.get_setting('LOCATION_SUGGESTION_RADIUS_KM')
+                    or os.getenv('LOCATION_SUGGESTION_RADIUS_KM', '50')
+                )
+                try:
+                    max_radius = float(radius_str)
+                except (ValueError, TypeError):
+                    max_radius = 50.0
+
+                nom_url = f"https://nominatim.openstreetmap.org/search?q={requests.utils.quote(query)}&format=json&addressdetails=1&limit=15&countrycodes=in"
+                if user_lat and user_lon:
+                    try:
+                        u_lat = float(user_lat)
+                        u_lon = float(user_lon)
+                        d_lat = max_radius / 111.0
+                        d_lon = max_radius / max(111.0 * abs(math.cos(math.radians(u_lat))), 10.0)
+                        # Nominatim viewbox format: left,top,right,bottom (minLon,maxLat,maxLon,minLat)
+                        nom_url += f"&viewbox={u_lon - d_lon},{u_lat + d_lat},{u_lon + d_lon},{u_lat - d_lat}&bounded=1"
+                    except (ValueError, TypeError):
+                        pass
+
                 nom_resp = requests.get(nom_url, headers=headers, timeout=5)
                 if nom_resp.status_code == 200:
                     nom_data = nom_resp.json()
@@ -397,13 +418,6 @@ class ServiceViewSet(viewsets.ModelViewSet):
                                 dist_km = calculate_distance(float(user_lat), float(user_lon), item_lat, item_lon)
                             except Exception:
                                 pass
-
-                        # max_radius km restriction from Database SystemSetting
-                        radius_str = SystemSetting.get_setting('location_suggestion_radius_km') or SystemSetting.get_setting('LOCATION_SUGGESTION_RADIUS_KM') or os.getenv('LOCATION_SUGGESTION_RADIUS_KM', '50')
-                        try:
-                            max_radius = float(radius_str)
-                        except (ValueError, TypeError):
-                            max_radius = 50.0
 
                         if user_lat and user_lon and dist_km > max_radius:
                             continue

@@ -253,13 +253,25 @@ class BookingViewSet(viewsets.ModelViewSet):
                 )
         # ─────────────────────────────────────────────────────────────────────
 
-        # Enforce active custom ServiceArea polygon/circle geofence (managed in Admin)
+        # Require valid pickup & destination coordinates before allowing booking
         from rest_framework.exceptions import ValidationError as DRFValidationError
         from services.geofence import check_service_area
         pickup_lat_check = self.request.data.get('pickup_latitude')
         pickup_lng_check = self.request.data.get('pickup_longitude')
         drop_lat_check = self.request.data.get('dropoff_latitude')
         drop_lng_check = self.request.data.get('dropoff_longitude')
+        drop_addr_check = str(self.request.data.get('dropoff_address') or '').strip()
+
+        if not drop_addr_check or drop_lat_check in (None, '') or drop_lng_check in (None, ''):
+            raise DRFValidationError({'error': 'Please select a valid destination point before booking.', 'code': 'INVALID_DESTINATION'})
+        try:
+            dlat_f, dlng_f = float(drop_lat_check), float(drop_lng_check)
+            if dlat_f == 0.0 and dlng_f == 0.0:
+                raise ValueError('zero coords')
+        except (ValueError, TypeError):
+            raise DRFValidationError({'error': 'Invalid destination coordinates.', 'code': 'INVALID_DESTINATION'})
+
+        # Enforce active custom ServiceArea polygon/circle geofence (managed in Admin)
         area_ok, _, area_err = check_service_area(
             pickup_lat_check, pickup_lng_check,
             dropoff_lat=drop_lat_check, dropoff_lng=drop_lng_check
