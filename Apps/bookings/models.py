@@ -85,6 +85,20 @@ class Booking(models.Model):
         verbose_name = 'Booking'
         verbose_name_plural = 'Bookings'
 
+    # Centralized state-machine rules for safe status transitions
+    ALLOWED_TRANSITIONS = {
+        BookingStatus.SEARCHING: {BookingStatus.ACCEPTED, BookingStatus.CANCELLED},
+        BookingStatus.ACCEPTED: {BookingStatus.ARRIVED, BookingStatus.IN_TRIP, BookingStatus.CANCELLED},
+        BookingStatus.ARRIVED: {BookingStatus.IN_TRIP, BookingStatus.CANCELLED},
+        BookingStatus.IN_TRIP: {BookingStatus.COMPLETED, BookingStatus.CANCELLED},
+        BookingStatus.COMPLETED: set(),
+        BookingStatus.CANCELLED: set(),
+    }
+
+    def can_transition_to(self, new_status: str) -> bool:
+        """Return True if transitioning from self.status to new_status is allowed."""
+        return new_status in self.ALLOWED_TRANSITIONS.get(self.status, set())
+
     def __str__(self):
         return f"Booking #{self.booking_number} ({self.status})"
 

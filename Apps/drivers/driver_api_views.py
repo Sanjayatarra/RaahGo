@@ -102,26 +102,39 @@ def check_driver_can_go_online(driver):
 
     return True, None
 
+def get_platform_commission_percent() -> Decimal:
+    """Single source of truth for platform commission percentage (default 10%)."""
+    try:
+        return Decimal(str(SystemSetting.get_setting('platform_commission_percent', '10') or '10'))
+    except Exception:
+        return Decimal('10')
+
+
 def get_driver_from_request(request):
-    """Helper to extract Driver instance from request or authentication credentials"""
+    """Helper to extract Driver instance from request or verified JWT token."""
     user = request.user
     if user and user.is_authenticated:
         return Driver.objects.filter(user=user).first()
 
-    # If Authorization header is present, extract user_id from token payload
+    # If Authorization header is present, cryptographically verify JWT signature & session nonce
     auth_header = request.headers.get('Authorization') or request.META.get('HTTP_AUTHORIZATION')
     if auth_header and str(auth_header).startswith('Bearer '):
         try:
-            import jwt
-            token_str = str(auth_header).split(' ')[1]
-            payload = jwt.decode(token_str, options={"verify_signature": False})
-            user_id = payload.get('user_id')
+            from rest_framework_simplejwt.tokens import AccessToken
+            token_str = str(auth_header).split(' ')[1].strip()
+            token = AccessToken(token_str)
+            user_id = token.get('user_id')
             if user_id:
-                u = User.objects.filter(id=user_id).first()
+                u = User.objects.filter(id=user_id, is_active=True).first()
                 if u:
+                    token_nonce = token.get('snonce')
+                    if u.session_nonce and token_nonce != u.session_nonce:
+                        logger.warning("Rejected superseded JWT session nonce | user=%s", user_id)
+                        return None
                     return Driver.objects.filter(user=u).first()
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("Rejected invalid JWT token in get_driver_from_request: %s", e)
+            return None
 
     # Extract from driver_id parameter, query param, or headers
     driver_id = request.query_params.get('driver_id') or request.headers.get('X-Driver-Id') or request.headers.get('driver-id')
@@ -1540,7 +1553,7 @@ class DriverRideCompleteView(APIView):
                 locked_driver.save(update_fields=['is_available', 'active_ride', 'availability_status', 'total_trips'])
 
                 # Deduct platform commission before crediting driver wallet
-                commission_pct = Decimal(str(SystemSetting.get_setting('platform_commission_percent', '10')))
+                commission_pct = get_platform_commission_percent()
                 net_fare = (booking.total_fare * (Decimal('100') - commission_pct) / Decimal('100')).quantize(Decimal('0.01'))
 
                 wallet, _ = Wallet.objects.select_for_update().get_or_create(user=locked_driver.user)
@@ -1665,18 +1678,20 @@ class DriverEarningsView(APIView):
         if not driver:
             return Response({'today': 0, 'commission': 0, 'net_earning': 0}, status=status.HTTP_200_OK)
 
+        comm_rate = float(get_platform_commission_percent()) / 100.0
         if ride_id:
             booking = Booking.objects.filter(id=ride_id, driver=driver).first()
             if not booking:
                 return Response({'error': 'Ride not found'}, status=status.HTTP_404_NOT_FOUND)
             fare = float(booking.total_fare)
-            comm = fare * 0.10
+            comm = round(fare * comm_rate, 2)
             return Response({
                 'ride_id': str(booking.id),
                 'booking_number': booking.booking_number,
                 'total_fare': fare,
                 'commission': comm,
-                'net_earning': fare - comm,
+                'commission_percent': round(comm_rate * 100.0, 2),
+                'net_earning': round(fare - comm, 2),
                 'completed_at': booking.updated_at
             }, status=status.HTTP_200_OK)
 
@@ -1687,7 +1702,7 @@ class DriverEarningsView(APIView):
             updated_at__gte=today_start
         )
         total_today = float(completed_today.aggregate(s=Sum('total_fare'))['s'] or 0)
-        comm_today = total_today * 0.10
+        comm_today = round(total_today * comm_rate, 2)
 
         # Week & Month
         week_start = today_start - timezone.timedelta(days=7)
@@ -1700,20 +1715,22 @@ class DriverEarningsView(APIView):
             return Response({
                 'today': total_today,
                 'commission': comm_today,
-                'net_earning': total_today - comm_today,
+                'net_earning': round(total_today - comm_today, 2),
                 'trips_count': completed_today.count()
             }, status=status.HTTP_200_OK)
         elif period == 'week':
+            comm_week = round(total_week * comm_rate, 2)
             return Response({
                 'week': total_week,
-                'commission': total_week * 0.10,
-                'net_earning': total_week * 0.90
+                'commission': comm_week,
+                'net_earning': round(total_week - comm_week, 2)
             }, status=status.HTTP_200_OK)
         elif period == 'month':
+            comm_month = round(total_month * comm_rate, 2)
             return Response({
                 'month': total_month,
-                'commission': total_month * 0.10,
-                'net_earning': total_month * 0.90
+                'commission': comm_month,
+                'net_earning': round(total_month - comm_month, 2)
             }, status=status.HTTP_200_OK)
 
         payout_schedule = SystemSetting.get_setting('payout_schedule', 'weekly')
@@ -1789,18 +1806,25 @@ class DriverWalletAddMoneyView(APIView):
         if not driver:
             return Response({'error': 'Driver not found'}, status=status.HTTP_404_NOT_FOUND)
 
-        amount = Decimal(str(request.data.get('amount', 500)))
-        wallet, _ = Wallet.objects.get_or_create(user=driver.user)
-        wallet.balance += amount
-        wallet.save()
+        try:
+            amount = Decimal(str(request.data.get('amount', 0)))
+        except Exception:
+            return Response({'error': 'Invalid amount'}, status=status.HTTP_400_BAD_REQUEST)
+        if amount <= 0:
+            return Response({'error': 'Amount must be greater than zero'}, status=status.HTTP_400_BAD_REQUEST)
 
-        WalletTransaction.objects.create(
-            wallet=wallet,
-            amount=amount,
-            transaction_type=WalletTransaction.TransactionType.CREDIT,
-            description="Captain Wallet Recharge",
-            reference_id=f"RECH_{random.randint(100000, 999999)}"
-        )
+        with transaction.atomic():
+            wallet, _ = Wallet.objects.select_for_update().get_or_create(user=driver.user)
+            wallet.balance = (Decimal(str(wallet.balance)) + amount).quantize(Decimal('0.01'))
+            wallet.save(update_fields=['balance'])
+
+            WalletTransaction.objects.create(
+                wallet=wallet,
+                amount=amount,
+                transaction_type=WalletTransaction.TransactionType.CREDIT,
+                description="Captain Wallet Recharge",
+                reference_id=f"RECH_{random.randint(100000, 999999)}"
+            )
         return Response({'message': 'Money added successfully', 'balance': float(wallet.balance)}, status=status.HTTP_200_OK)
 
 
@@ -1812,22 +1836,29 @@ class DriverWalletWithdrawView(APIView):
         if not driver:
             return Response({'error': 'Driver not found'}, status=status.HTTP_404_NOT_FOUND)
 
-        amount = Decimal(str(request.data.get('amount', 0)))
-        wallet, _ = Wallet.objects.get_or_create(user=driver.user)
+        try:
+            amount = Decimal(str(request.data.get('amount', 0)))
+        except Exception:
+            return Response({'error': 'Invalid amount'}, status=status.HTTP_400_BAD_REQUEST)
+        if amount <= 0:
+            return Response({'error': 'Amount must be greater than zero'}, status=status.HTTP_400_BAD_REQUEST)
 
-        if wallet.balance < amount:
-            return Response({'error': 'Insufficient wallet balance for withdrawal'}, status=status.HTTP_400_BAD_REQUEST)
+        with transaction.atomic():
+            wallet, _ = Wallet.objects.select_for_update().get_or_create(user=driver.user)
 
-        wallet.balance -= amount
-        wallet.save()
+            if wallet.balance < amount:
+                return Response({'error': 'Insufficient wallet balance for withdrawal'}, status=status.HTTP_400_BAD_REQUEST)
 
-        WalletTransaction.objects.create(
-            wallet=wallet,
-            amount=amount,
-            transaction_type=WalletTransaction.TransactionType.DEBIT,
-            description="Bank Account Payout / Withdrawal",
-            reference_id=f"WTHD_{random.randint(100000, 999999)}"
-        )
+            wallet.balance = (Decimal(str(wallet.balance)) - amount).quantize(Decimal('0.01'))
+            wallet.save(update_fields=['balance'])
+
+            WalletTransaction.objects.create(
+                wallet=wallet,
+                amount=amount,
+                transaction_type=WalletTransaction.TransactionType.DEBIT,
+                description="Bank Account Payout / Withdrawal",
+                reference_id=f"WTHD_{random.randint(100000, 999999)}"
+            )
         return Response({'message': 'Withdrawal initiated successfully', 'balance': float(wallet.balance)}, status=status.HTTP_200_OK)
 
 

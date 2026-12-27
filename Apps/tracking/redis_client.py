@@ -354,12 +354,9 @@ class RedisPresenceService:
         geo_key = f"drivers:geo:{norm_vtype}" if norm_vtype else "drivers:geo"
         excluded_set = set(str(d) for d in (excluded_driver_ids or []))
 
-        # Check if index exists
+        # Check if index exists for requested vehicle type
         if not r.exists(geo_key):
-            # Fall back to main GEO index if vehicle-specific set is empty
-            geo_key = "drivers:geo"
-            if not r.exists(geo_key):
-                return []
+            return []
 
         try:
             # Redis GEOSEARCH: returns [(member, distance_km, (lng, lat)), ...]
@@ -485,8 +482,8 @@ class RedisPresenceService:
                 pipe = r.pipeline()
                 for s_id in stale_to_remove:
                     pipe.zrem(geo_all_key, s_id)
-                # Purge from vehicle type specific keys
-                for v_key in r.keys("drivers:geo:*"):
+                # Purge from vehicle type specific keys (use non-blocking SCAN instead of KEYS)
+                for v_key in r.scan_iter(match="drivers:geo:*", count=100):
                     for s_id in stale_to_remove:
                         pipe.zrem(v_key, s_id)
                 pipe.execute()
