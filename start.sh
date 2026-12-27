@@ -16,7 +16,8 @@
 #   ./start.sh web      -> Run only Daphne ASGI web server (foreground)
 #   ./start.sh matching -> Run only the ride-matching worker (foreground)
 #   ./start.sh outbox   -> Run only the transactional outbox worker (foreground)
-#   ./start.sh migrate  -> Run only database migrations & collectstatic
+#   ./start.sh migrate  -> Run only database migrations, seeds & collectstatic
+#   ./start.sh restart  -> Restart all 4 tmux sessions
 #   ./start.sh stop     -> Stop all 4 tmux sessions
 # ==============================================================================
 
@@ -111,6 +112,12 @@ run_migrations_and_static() {
     echo "[*] Seeding default vehicle types..."
     "$PYTHON_BIN" manage.py seed_vehicle_types 2>&1 | tee -a "$LOG_DIR/migrate.log"
 
+    echo "[*] Seeding default system settings (Admin panel configs)..."
+    "$PYTHON_BIN" manage.py seed_system_settings 2>&1 | tee -a "$LOG_DIR/migrate.log"
+
+    echo "[*] Rebuilding H3 geofence Redis indexes..."
+    "$PYTHON_BIN" manage.py shell -c "from services.geofence import invalidate_service_areas_cache; invalidate_service_areas_cache()" 2>&1 | tee -a "$LOG_DIR/migrate.log" || true
+
     echo "[*] Collecting static files..."
     "$PYTHON_BIN" manage.py collectstatic --noinput 2>&1 | tee -a "$LOG_DIR/migrate.log"
 }
@@ -131,10 +138,17 @@ start_backend_tmux() {
     local env_cmd
     env_cmd="$(backend_env_prefix)"
 
+    local web_cmd
+    if [ -n "$DAPHNE_BIN" ]; then
+        web_cmd="echo '[*] Starting Daphne ASGI server on ${HOST}:${PORT}...'; '$DAPHNE_BIN' -b '${HOST}' -p '${PORT}' project.asgi:application"
+    else
+        web_cmd="echo '[*] Starting Django runserver on ${HOST}:${PORT}...'; '$PYTHON_BIN' manage.py runserver '${HOST}:${PORT}'"
+    fi
+
     echo "[1/4] Creating & starting tmux session '$BACKEND_SESSION'..."
     tmux new-session -d -s "$BACKEND_SESSION" -n "web"
     tmux send-keys -t "$BACKEND_SESSION:web" \
-        "$env_cmd && while true; do echo '[*] Starting Django runserver on ${HOST}:${PORT}...'; '$PYTHON_BIN' manage.py runserver '${HOST}:${PORT}' 2>&1 | tee -a '$LOG_DIR/web.log'; echo '[!] Server exited. Restarting in 1s...'; sleep 1; done" C-m
+        "$env_cmd && while true; do $web_cmd 2>&1 | tee -a '$LOG_DIR/web.log'; echo '[!] Server exited. Restarting in 1s...'; sleep 1; done" C-m
 
     tmux new-window -t "$BACKEND_SESSION" -n "matching"
     tmux send-keys -t "$BACKEND_SESSION:matching" \
@@ -264,6 +278,16 @@ case "$MODE" in
         stop_sessions
         ;;
 
+    restart)
+        stop_sessions
+        sleep 1
+        start_backend_tmux
+        start_admin_tmux
+        start_driver_tmux
+        start_customer_tmux
+        echo "[✓] All 4 RaahGo tmux sessions restarted."
+        ;;
+
     all)
         start_backend_tmux
         start_admin_tmux
@@ -285,7 +309,7 @@ case "$MODE" in
         ;;
 
     *)
-        echo "Usage: $0 {all|backend|admin|driver|customer|frontend|web|matching|outbox|migrate|stop}"
+        echo "Usage: $0 {all|backend|admin|driver|customer|frontend|web|matching|outbox|migrate|restart|stop}"
         exit 1
         ;;
 esac

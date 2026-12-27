@@ -359,3 +359,24 @@ Run from `d:\Sanjay\my_dir\testing\RaahGo`:
 # 4. Run ASGI server (required for WebSockets)
 daphne -b 0.0.0.0 -p 8000 project.asgi:application
 ```
+
+### Linux Server (`start.sh` — 4 tmux sessions)
+```bash
+# Start all 4 sessions (backend: web/matching/outbox, admin, driver, customer)
+./start.sh
+
+# Restart everything after pulling new code / migrations
+./start.sh restart
+
+# Stop all sessions
+./start.sh stop
+
+# Run only migrations + seed_vehicle_types + seed_system_settings + H3 rebuild + collectstatic
+./start.sh migrate
+
+# Attach to logs / terminal sessions
+tmux attach -t backend     # windows: web (Daphne), matching, outbox
+tmux attach -t admin
+tmux attach -t driver
+tmux attach -t customer
+```
