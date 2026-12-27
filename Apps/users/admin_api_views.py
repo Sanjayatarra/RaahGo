@@ -2775,69 +2775,152 @@ class AdminAuditLogsView(APIView):
 
 # ── 14. LOCATIONS, SERVICES & SETTINGS ─────────────────────────────────────────
 
+def _load_json_setting(key, default_list):
+    try:
+        raw = SystemSetting.get_setting(key, None)
+        if raw:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                return parsed
+    except Exception:
+        pass
+    return list(default_list)
+
+
+def _save_json_setting(key, data_list, description):
+    SystemSetting.set_setting(key, json.dumps(data_list), description=description)
+
+
 class AdminCitiesView(APIView):
     permission_classes = [IsAuthenticated]
+    SETTING_KEY = 'admin_cities_list'
+
+    @classmethod
+    def _default_cities(cls):
+        return [
+            {'id': '1', 'name': 'Delhi', 'state': 'Delhi', 'status': 'active', 'zones': 6, 'launched': '2025-01-01'},
+            {'id': '2', 'name': 'Gurugram', 'state': 'Haryana', 'status': 'active', 'zones': 4, 'launched': '2025-02-01'},
+            {'id': '3', 'name': 'Noida', 'state': 'Uttar Pradesh', 'status': 'active', 'zones': 3, 'launched': '2025-03-01'},
+            {'id': '4', 'name': 'Mumbai', 'state': 'Maharashtra', 'status': 'inactive', 'zones': 0, 'launched': '—'},
+            {'id': '5', 'name': 'Bangalore', 'state': 'Karnataka', 'status': 'inactive', 'zones': 0, 'launched': '—'},
+        ]
 
     def get(self, request):
         driver_cnt = Driver.objects.count()
         cust_cnt = User.objects.filter(role=User.RoleChoices.CUSTOMER).count()
-        cities = [
-            {'id': '1', 'name': 'Delhi', 'state': 'Delhi', 'drivers': driver_cnt, 'customers': cust_cnt, 'status': 'active', 'zones': 6, 'launched': '2025-01-01'},
-            {'id': '2', 'name': 'Gurugram', 'state': 'Haryana', 'drivers': max(1, driver_cnt), 'customers': cust_cnt, 'status': 'active', 'zones': 4, 'launched': '2025-02-01'},
-            {'id': '3', 'name': 'Noida', 'state': 'Uttar Pradesh', 'drivers': max(1, driver_cnt), 'customers': cust_cnt, 'status': 'active', 'zones': 3, 'launched': '2025-03-01'},
-            {'id': '4', 'name': 'Mumbai', 'state': 'Maharashtra', 'drivers': 0, 'customers': 0, 'status': 'inactive', 'zones': 0, 'launched': '—'},
-            {'id': '5', 'name': 'Bangalore', 'state': 'Karnataka', 'drivers': 0, 'customers': 0, 'status': 'inactive', 'zones': 0, 'launched': '—'},
-        ]
+        cities = _load_json_setting(self.SETTING_KEY, self._default_cities())
+        # Ensure counts are populated cleanly
+        for c in cities:
+            if c.get('status') == 'active':
+                c.setdefault('drivers', driver_cnt)
+                c.setdefault('customers', cust_cnt)
+            else:
+                c.setdefault('drivers', 0)
+                c.setdefault('customers', 0)
+            c.setdefault('zones', 0)
+            c.setdefault('launched', '—')
         return Response(cities)
 
     def post(self, request):
-        name = request.data.get('name')
-        state = request.data.get('state')
-        return Response({'id': str(uuid.uuid4())[:8], 'name': name, 'state': state, 'status': 'active', 'drivers': 0, 'customers': 0, 'zones': 0}, status=status.HTTP_201_CREATED)
+        name = (request.data.get('name') or '').strip()
+        state = (request.data.get('state') or '').strip()
+        if not name:
+            return Response({'error': 'City name is required.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        cities = _load_json_setting(self.SETTING_KEY, self._default_cities())
+        if any(str(c.get('name', '')).strip().lower() == name.lower() for c in cities):
+            return Response({'error': f'City "{name}" already exists.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        new_city = {
+            'id': str(uuid.uuid4())[:8],
+            'name': name,
+            'state': state,
+            'status': request.data.get('status', 'active'),
+            'drivers': 0,
+            'customers': 0,
+            'zones': 0,
+            'launched': timezone.now().strftime('%Y-%m-%d'),
+        }
+        cities.append(new_city)
+        _save_json_setting(self.SETTING_KEY, cities, 'Admin-managed cities list')
+        return Response(new_city, status=status.HTTP_201_CREATED)
+
+    def put(self, request, pk=None):
+        cities = _load_json_setting(self.SETTING_KEY, self._default_cities())
+        for c in cities:
+            if str(c.get('id')) == str(pk):
+                for field in ('name', 'state', 'status'):
+                    if field in request.data:
+                        c[field] = request.data[field]
+                _save_json_setting(self.SETTING_KEY, cities, 'Admin-managed cities list')
+                return Response(c)
+        return Response({'error': 'City not found.'}, status=status.HTTP_404_NOT_FOUND)
 
     def delete(self, request, pk=None):
+        cities = _load_json_setting(self.SETTING_KEY, self._default_cities())
+        updated = [c for c in cities if str(c.get('id')) != str(pk)]
+        if len(updated) == len(cities):
+            return Response({'error': 'City not found.'}, status=status.HTTP_404_NOT_FOUND)
+        _save_json_setting(self.SETTING_KEY, updated, 'Admin-managed cities list')
         return Response({'status': 'deleted'})
 
 
 class AdminZonesView(APIView):
     permission_classes = [IsAuthenticated]
+    SETTING_KEY = 'admin_zones_list'
+
+    @classmethod
+    def _default_zones(cls, driver_cnt=0):
+        return [
+            {'id': '1', 'name': 'Central Delhi', 'city': 'Delhi', 'type': 'service', 'status': 'active', 'drivers': driver_cnt},
+            {'id': '2', 'name': 'Cyber Hub', 'city': 'Gurugram', 'type': 'service', 'status': 'active', 'drivers': driver_cnt},
+            {'id': '3', 'name': 'IGI Airport T3', 'city': 'Delhi', 'type': 'pickup_drop', 'status': 'active', 'drivers': driver_cnt},
+            {'id': '4', 'name': 'Sector 18', 'city': 'Noida', 'type': 'service', 'status': 'active', 'drivers': driver_cnt},
+            {'id': '5', 'name': 'Old Delhi Heritage Zone', 'city': 'Delhi', 'type': 'restricted', 'status': 'active', 'drivers': 0},
+        ]
 
     def get(self, request):
         driver_cnt = Driver.objects.count()
-        # Dynamically extract distinct service hubs from real booking pickup locations
-        pickups = list(Booking.objects.values_list('pickup_address', flat=True).distinct()[:10])
-        
-        zones = []
-        if pickups:
-            for i, p in enumerate(pickups):
-                # Clean up name
-                clean_name = p.split(',')[0].strip() if ',' in p else p
-                city_name = 'Delhi' if 'delhi' in p.lower() else ('Gurugram' if 'gurugram' in p.lower() or 'gurgaon' in p.lower() else 'Delhi')
-                zones.append({
-                    'id': str(i + 1),
-                    'name': clean_name,
-                    'city': city_name,
-                    'type': 'service' if i % 2 == 0 else 'pickup_drop',
-                    'status': 'active',
-                    'drivers': max(1, int(driver_cnt / (i + 1))),
-                })
-        else:
-            zones = [
-                {'id': '1', 'name': 'Central Delhi', 'city': 'Delhi', 'type': 'service', 'status': 'active', 'drivers': driver_cnt},
-                {'id': '2', 'name': 'Cyber Hub', 'city': 'Gurugram', 'type': 'service', 'status': 'active', 'drivers': driver_cnt},
-                {'id': '3', 'name': 'IGI Airport T3', 'city': 'Delhi', 'type': 'pickup_drop', 'status': 'active', 'drivers': driver_cnt},
-                {'id': '4', 'name': 'Sector 18', 'city': 'Noida', 'type': 'service', 'status': 'active', 'drivers': driver_cnt},
-                {'id': '5', 'name': 'Old Delhi Heritage Zone', 'city': 'Delhi', 'type': 'restricted', 'status': 'active', 'drivers': 0},
-            ]
+        zones = _load_json_setting(self.SETTING_KEY, self._default_zones(driver_cnt))
         return Response(zones)
 
     def post(self, request):
-        name = request.data.get('name')
-        city = request.data.get('city')
+        name = (request.data.get('name') or '').strip()
+        city = (request.data.get('city') or '').strip()
         ztype = request.data.get('type', 'service')
-        return Response({'id': str(uuid.uuid4())[:8], 'name': name, 'city': city, 'type': ztype, 'status': 'active', 'drivers': 0}, status=status.HTTP_201_CREATED)
+        if not name:
+            return Response({'error': 'Zone name is required.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        zones = _load_json_setting(self.SETTING_KEY, self._default_zones(Driver.objects.count()))
+        new_zone = {
+            'id': str(uuid.uuid4())[:8],
+            'name': name,
+            'city': city,
+            'type': ztype,
+            'status': request.data.get('status', 'active'),
+            'drivers': 0,
+        }
+        zones.append(new_zone)
+        _save_json_setting(self.SETTING_KEY, zones, 'Admin-managed zones list')
+        return Response(new_zone, status=status.HTTP_201_CREATED)
+
+    def put(self, request, pk=None):
+        zones = _load_json_setting(self.SETTING_KEY, self._default_zones(Driver.objects.count()))
+        for z in zones:
+            if str(z.get('id')) == str(pk):
+                for field in ('name', 'city', 'type', 'status'):
+                    if field in request.data:
+                        z[field] = request.data[field]
+                _save_json_setting(self.SETTING_KEY, zones, 'Admin-managed zones list')
+                return Response(z)
+        return Response({'error': 'Zone not found.'}, status=status.HTTP_404_NOT_FOUND)
 
     def delete(self, request, pk=None):
+        zones = _load_json_setting(self.SETTING_KEY, self._default_zones(Driver.objects.count()))
+        updated = [z for z in zones if str(z.get('id')) != str(pk)]
+        if len(updated) == len(zones):
+            return Response({'error': 'Zone not found.'}, status=status.HTTP_404_NOT_FOUND)
+        _save_json_setting(self.SETTING_KEY, updated, 'Admin-managed zones list')
         return Response({'status': 'deleted'})
 
 
