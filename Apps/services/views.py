@@ -445,7 +445,53 @@ class ServiceViewSet(viewsets.ModelViewSet):
                 }, status=status.HTTP_200_OK)
             results = in_area_results
 
-        results.sort(key=lambda x: x['distanceKm'])
+        # Fuzzy match scoring + spatial clustering / deduplication for related addresses
+        if results:
+            from difflib import SequenceMatcher
+            q_low = query.lower()
+            q_tokens = [t for t in q_low.replace(',', ' ').split() if t]
+
+            def _score_result(item):
+                t = str(item.get('title') or '').lower()
+                sub = str(item.get('subtitle') or '').lower()
+                combined = f"{t} {sub}".strip()
+                if t.startswith(q_low):
+                    match = 1.0
+                elif q_low in t:
+                    match = 0.88
+                elif q_low in combined:
+                    match = 0.72
+                else:
+                    token_hits = sum(1 for tok in q_tokens if tok in combined) / max(len(q_tokens), 1)
+                    seq = SequenceMatcher(None, q_low, t[:max(len(q_low) + 8, 12)]).ratio()
+                    match = max(token_hits * 0.7, seq * 0.85)
+                dist = float(item.get('distanceKm') or 99999)
+                dist_score = 1.0 / (1.0 + (dist / 10.0)) if dist < 9999 else 0.1
+                return (match * 0.65) + (dist_score * 0.35)
+
+            results.sort(key=_score_result, reverse=True)
+
+            # Cluster & deduplicate identical/nearby addresses (< 120m with same title)
+            clustered = []
+            for item in results:
+                t_norm = ' '.join(str(item.get('title') or '').lower().split())
+                coords = item.get('coordinates') or []
+                is_dup = False
+                for kept in clustered:
+                    k_norm = ' '.join(str(kept.get('title') or '').lower().split())
+                    if t_norm == k_norm:
+                        k_coords = kept.get('coordinates') or []
+                        if len(coords) == 2 and len(k_coords) == 2:
+                            if calculate_distance(coords[1], coords[0], k_coords[1], k_coords[0]) < 0.12:
+                                is_dup = True
+                                break
+                        else:
+                            is_dup = True
+                            break
+                if not is_dup:
+                    clustered.append(item)
+            results = clustered
+
         return Response(results[:6], status=status.HTTP_200_OK)
 
     # 2. Backend Reverse Geocoding API Endpoint

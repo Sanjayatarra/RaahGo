@@ -569,7 +569,7 @@ export default function BookRidePage({ user, onLogout }) {
       setDestSuggestions(results);
       setShowDestDropdown(results.length > 0);
       setIsSearchingDest(false);
-    }, 600);
+    }, 250);
   };
 
   const selectPickupSuggestion = (loc) => {
@@ -582,6 +582,11 @@ export default function BookRidePage({ user, onLogout }) {
   };
 
   const selectDestSuggestion = (loc) => {
+    if (loc.unavailable) {
+      setDestError(loc.message || 'This service is not available on selected cities.');
+      setShowDestDropdown(false);
+      return;
+    }
     setDestination(`${loc.title}, ${loc.subtitle}`);
     setDestError('');
     if (loc.coordinates) {
