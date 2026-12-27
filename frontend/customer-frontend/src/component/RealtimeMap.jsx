@@ -175,7 +175,7 @@ export default function RealtimeMap({ pickup, destination, pickupCoords, destCoo
     // 1. Pickup Location Teardrop Pin Marker - ONLY added when destination is active (avoiding duplicate pin with center overlay)
     const dLat = parseFloat(destCoords?.lat);
     const dLng = parseFloat(destCoords?.lng);
-    const hasValidDest = !isNaN(dLat) && !isNaN(dLng);
+    const hasValidDest = Boolean(destination && destination.trim()) && !isNaN(dLat) && !isNaN(dLng);
 
     if (hasValidDest) {
       const pickupPinHtml = `
@@ -432,7 +432,7 @@ export default function RealtimeMap({ pickup, destination, pickupCoords, destCoo
         map.off('click', handleMapClick);
       }
     };
-  }, [mapLoaded, pickupCoords, destCoords, selectedRide]);
+  }, [mapLoaded, pickupCoords, destCoords, destination, selectedRide]);
 
   return (
     <div className="w-full h-full min-h-[220px] bg-gray-100 rounded-3xl overflow-hidden shadow-md relative">
@@ -478,7 +478,7 @@ export default function RealtimeMap({ pickup, destination, pickupCoords, destCoo
       </div>
 
       {/* Floating Center Location Pin Overlay (Only when no destination) */}
-      {(!destCoords?.lat || !destCoords?.lng) && (
+      {(!destination?.trim() || !destCoords?.lat || !destCoords?.lng) && (
         <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-full z-[300] pointer-events-none flex flex-col items-center">
           <div className="bg-gray-900 text-white text-[11px] font-black px-2.5 py-1 rounded-full shadow-xl mb-1 border border-white/20 flex items-center gap-1">
             <span className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse"></span>

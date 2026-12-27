@@ -82,7 +82,11 @@ export default function BookRidePage({ user, onLogout }) {
   const [showProfileMenu, setShowProfileMenu] = useState(false);
 
   const [pickupCoords, setPickupCoords] = useState(() => location.state?.pickupCoords || cachedBooking?.pickupCoords || null);
-  const [destCoords, setDestCoords] = useState(() => location.state?.dropCoords || cachedBooking?.destCoords || null);
+  const [destCoords, setDestCoords] = useState(() => {
+    const initialDestText = location.state?.prefillDrop || location.state?.prefillDest || cachedBooking?.destination || '';
+    if (!initialDestText.trim()) return null;
+    return location.state?.dropCoords || cachedBooking?.destCoords || null;
+  });
   const [calculatedRouteInfo, setCalculatedRouteInfo] = useState(() => cachedBooking?.calculatedRouteInfo || null);
   const [notes, setNotes] = useState(() => cachedBooking?.notes || '');
 
@@ -294,6 +298,16 @@ export default function BookRidePage({ user, onLogout }) {
       autoGeocodePickup();
     }
   }, [pickup, pickupCoords]);
+
+  // Clear stale destination coordinates whenever destination input is empty (and no active ride)
+  useEffect(() => {
+    const hasActiveRide = activeBookingData && ['Searching', 'Accepted', 'Arrived', 'In Trip'].includes(activeBookingData.status);
+    if (!hasActiveRide && !destination?.trim() && destCoords) {
+      setDestCoords(null);
+      setCalculatedRouteInfo(null);
+      setShowFares(false);
+    }
+  }, [destination, destCoords, activeBookingData]);
 
   // Auto-geocode destination address text to coordinates if destCoords is null
   useEffect(() => {
@@ -536,10 +550,17 @@ export default function BookRidePage({ user, onLogout }) {
     if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
 
     if (val.trim().length < 1) {
+      setDestCoords(null);
+      setCalculatedRouteInfo(null);
+      setShowFares(false);
       setDestSuggestions([]);
       setShowDestDropdown(false);
       return;
     }
+
+    // Clear stale coords while typing a new destination
+    setDestCoords(null);
+    setCalculatedRouteInfo(null);
 
     setIsSearchingDest(true);
     searchTimeoutRef.current = setTimeout(async () => {
