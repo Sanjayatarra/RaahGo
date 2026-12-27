@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { Plus, Trash2, MapPin, Undo2, Eraser, CheckCircle2, XCircle, Power } from 'lucide-react';
-import { MapContainer, TileLayer, Polygon, Marker, Circle, useMapEvents } from 'react-leaflet';
+import { MapContainer, TileLayer, Polygon, Marker, Circle, useMapEvents, useMap } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
 import DataTable from '../../components/shared/DataTable';
 import PageHeader from '../../components/shared/PageHeader';
@@ -16,6 +16,16 @@ function MapClickHandler({ onAddPoint }) {
       onAddPoint([Number(e.latlng.lat.toFixed(6)), Number(e.latlng.lng.toFixed(6))]);
     },
   });
+  return null;
+}
+
+function MapFlyTo({ target }) {
+  const map = useMap();
+  useEffect(() => {
+    if (target && Array.isArray(target.center) && target.center.length === 2) {
+      map.flyTo(target.center, target.zoom || 12, { duration: 1.0 });
+    }
+  }, [target, map]);
   return null;
 }
 
@@ -46,6 +56,47 @@ export default function Locations() {
   });
   const [testPoint, setTestPoint] = useState({ lat: '28.4595', lng: '77.0266' });
   const [testResult, setTestResult] = useState(null);
+  const [mapTarget, setMapTarget] = useState(null);
+  const [locatingCity, setLocatingCity] = useState(false);
+
+  const flyToCity = async (cityName) => {
+    if (!cityName) return;
+    const cityObj = cities.find(c => c.name === cityName);
+    const query = cityObj?.state ? `${cityName}, ${cityObj.state}, India` : `${cityName}, India`;
+    setLocatingCity(true);
+    try {
+      // 1. Try backend location search API
+      const res = await fetch(`/api/v1/services/location/search/?q=${encodeURIComponent(query)}`);
+      if (res.ok) {
+        const data = await res.json();
+        const first = Array.isArray(data) ? data[0] : (Array.isArray(data?.results) ? data.results[0] : null);
+        if (first?.coordinates?.length === 2) {
+          const lat = Number(first.coordinates[1]);
+          const lng = Number(first.coordinates[0]);
+          setMapTarget({ center: [lat, lng], zoom: 12, ts: Date.now() });
+          setTestPoint({ lat: lat.toFixed(4), lng: lng.toFixed(4) });
+          return;
+        }
+      }
+      // 2. Fallback to OpenStreetMap Nominatim directly (in case geofence filtered out a brand-new city)
+      const nomRes = await fetch(
+        `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(query)}&format=json&limit=1&countrycodes=in`
+      );
+      if (nomRes.ok) {
+        const nomData = await nomRes.json();
+        if (nomData?.[0]?.lat && nomData?.[0]?.lon) {
+          const lat = Number(nomData[0].lat);
+          const lng = Number(nomData[0].lon);
+          setMapTarget({ center: [lat, lng], zoom: 12, ts: Date.now() });
+          setTestPoint({ lat: lat.toFixed(4), lng: lng.toFixed(4) });
+        }
+      }
+    } catch (e) {
+      console.log('flyToCity error:', e);
+    } finally {
+      setLocatingCity(false);
+    }
+  };
 
   const { data: citiesData, loading: loadingCities, error: errorCities, refetch: refetchCities } = useApi(locationsAPI.cities);
   const { data: zonesData, loading: loadingZones, error: errorZones, refetch: refetchZones } = useApi(locationsAPI.zones);
@@ -125,6 +176,7 @@ export default function Locations() {
 
   const handleEditArea = (area) => {
     setEditingAreaId(area.id);
+    const pts = Array.isArray(area.polygon_geojson) ? area.polygon_geojson : [];
     setAreaForm({
       name: area.name || '',
       city: area.city || '',
@@ -132,8 +184,15 @@ export default function Locations() {
       is_active: Boolean(area.is_active),
       enforce_dropoff: Boolean(area.enforce_dropoff),
       description: area.description || '',
-      polygon_geojson: Array.isArray(area.polygon_geojson) ? area.polygon_geojson : [],
+      polygon_geojson: pts,
     });
+    if (pts.length > 0) {
+      const avgLat = pts.reduce((s, p) => s + Number(p[0]), 0) / pts.length;
+      const avgLng = pts.reduce((s, p) => s + Number(p[1]), 0) / pts.length;
+      setMapTarget({ center: [avgLat, avgLng], zoom: 12, ts: Date.now() });
+    } else if (area.center_latitude && area.center_longitude) {
+      setMapTarget({ center: [Number(area.center_latitude), Number(area.center_longitude)], zoom: 12, ts: Date.now() });
+    }
   };
 
   const handleToggleArea = async (area) => {
@@ -300,6 +359,7 @@ export default function Locations() {
               <MapContainer center={DEFAULT_CENTER} zoom={11} style={{ height: '100%', width: '100%' }}>
                 <TileLayer url="/api/v1/services/tiles/{z}/{x}/{y}.png" />
                 <MapClickHandler onAddPoint={handleAddPolygonPoint} />
+                <MapFlyTo target={mapTarget} />
 
                 {/* Existing saved areas */}
                 {areas.map(a => {
@@ -373,7 +433,7 @@ export default function Locations() {
                   <input className="form-control" value={areaForm.name} onChange={e => setAreaForm(p => ({ ...p, name: e.target.value }))} placeholder="e.g. Gurugram Core" />
                 </div>
                 <div className="form-group">
-                  <label className="form-label">City</label>
+                  <label className="form-label">City {locatingCity && <span style={{ fontSize: 10, color: 'var(--accent-primary)' }}>(locating...)</span>}</label>
                   <select
                     className="form-control"
                     value={cities.some(c => c.name === areaForm.city) ? areaForm.city : (areaForm.city ? '__custom__' : '')}
@@ -381,6 +441,7 @@ export default function Locations() {
                       const val = e.target.value;
                       if (val === '__custom__') return;
                       setAreaForm(p => ({ ...p, city: val }));
+                      if (val) flyToCity(val);
                     }}
                   >
                     <option value="">-- Select City --</option>
