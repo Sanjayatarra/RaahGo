@@ -1,24 +1,168 @@
-import { useState } from 'react';
-import { Plus, Edit, Trash2, MapPin } from 'lucide-react';
+import { useState, useEffect } from 'react';
+import { Plus, Trash2, MapPin, Undo2, Eraser, CheckCircle2, XCircle, Power } from 'lucide-react';
+import { MapContainer, TileLayer, Polygon, Marker, Circle, useMapEvents } from 'react-leaflet';
+import 'leaflet/dist/leaflet.css';
 import DataTable from '../../components/shared/DataTable';
 import PageHeader from '../../components/shared/PageHeader';
 import StatusBadge from '../../components/shared/StatusBadge';
 import Modal from '../../components/shared/Modal';
 import { useApi, LoadingState, ErrorState } from '../../hooks/useApi';
-import { locationsAPI } from '../../api/client';
+import { locationsAPI, serviceAreasAPI } from '../../api/client';
+
+function MapClickHandler({ onAddPoint }) {
+  useMapEvents({
+    click(e) {
+      onAddPoint([Number(e.latlng.lat.toFixed(6)), Number(e.latlng.lng.toFixed(6))]);
+    },
+  });
+  return null;
+}
+
+const DEFAULT_CENTER = [28.4595, 77.0266];
 
 export default function Locations() {
-  const [tab, setTab] = useState('cities');
+  const [tab, setTab] = useState('geofences');
   const [showModal, setShowModal] = useState(false);
   const [cityForm, setCityForm] = useState({ name: '', state: '' });
   const [zoneForm, setZoneForm] = useState({ name: '', city: 'Delhi', type: 'service' });
   const [submitting, setSubmitting] = useState(false);
+
+  // Geofence ServiceArea state
+  const [areas, setAreas] = useState([]);
+  const [loadingAreas, setLoadingAreas] = useState(false);
+  const [editingAreaId, setEditingAreaId] = useState(null);
+  const [areaForm, setAreaForm] = useState({
+    name: '',
+    city: '',
+    radius_km: 20,
+    is_active: true,
+    enforce_dropoff: false,
+    description: '',
+    polygon_geojson: [],
+  });
+  const [testPoint, setTestPoint] = useState({ lat: '28.4595', lng: '77.0266' });
+  const [testResult, setTestResult] = useState(null);
 
   const { data: citiesData, loading: loadingCities, error: errorCities, refetch: refetchCities } = useApi(locationsAPI.cities);
   const { data: zonesData, loading: loadingZones, error: errorZones, refetch: refetchZones } = useApi(locationsAPI.zones);
 
   const cities = Array.isArray(citiesData) ? citiesData : (citiesData?.results || []);
   const zones = Array.isArray(zonesData) ? zonesData : (zonesData?.results || []);
+
+  const fetchAreas = async () => {
+    setLoadingAreas(true);
+    try {
+      const res = await serviceAreasAPI.list(true);
+      const list = Array.isArray(res.data) ? res.data : (res.data?.results || []);
+      setAreas(list);
+    } catch (e) {
+      console.log('ServiceAreas fetch error:', e);
+    } finally {
+      setLoadingAreas(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchAreas();
+  }, []);
+
+  const handleAddPolygonPoint = (pt) => {
+    setAreaForm(prev => ({
+      ...prev,
+      polygon_geojson: [...(prev.polygon_geojson || []), pt],
+    }));
+  };
+
+  const resetAreaForm = () => {
+    setEditingAreaId(null);
+    setAreaForm({
+      name: '',
+      city: '',
+      radius_km: 20,
+      is_active: true,
+      enforce_dropoff: false,
+      description: '',
+      polygon_geojson: [],
+    });
+  };
+
+  const handleSaveArea = async () => {
+    if (!areaForm.name.trim()) {
+      alert('Please enter a Service Area name.');
+      return;
+    }
+    if ((areaForm.polygon_geojson || []).length < 3) {
+      alert('Click at least 3 points on the map to draw a polygon boundary.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const pts = areaForm.polygon_geojson;
+      const avgLat = pts.reduce((s, p) => s + p[0], 0) / pts.length;
+      const avgLng = pts.reduce((s, p) => s + p[1], 0) / pts.length;
+      const payload = {
+        ...areaForm,
+        center_latitude: Number(avgLat.toFixed(6)),
+        center_longitude: Number(avgLng.toFixed(6)),
+      };
+      if (editingAreaId) {
+        await serviceAreasAPI.update(editingAreaId, payload);
+      } else {
+        await serviceAreasAPI.create(payload);
+      }
+      resetAreaForm();
+      await fetchAreas();
+    } catch (err) {
+      alert(err?.response?.data?.name?.[0] || err?.response?.data?.detail || 'Failed to save service area');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleEditArea = (area) => {
+    setEditingAreaId(area.id);
+    setAreaForm({
+      name: area.name || '',
+      city: area.city || '',
+      radius_km: area.radius_km ?? 20,
+      is_active: Boolean(area.is_active),
+      enforce_dropoff: Boolean(area.enforce_dropoff),
+      description: area.description || '',
+      polygon_geojson: Array.isArray(area.polygon_geojson) ? area.polygon_geojson : [],
+    });
+  };
+
+  const handleToggleArea = async (area) => {
+    try {
+      await serviceAreasAPI.update(area.id, { is_active: !area.is_active });
+      await fetchAreas();
+    } catch {
+      alert('Failed to update area status');
+    }
+  };
+
+  const handleDeleteArea = async (id) => {
+    if (!confirm('Delete this service area geofence?')) return;
+    try {
+      await serviceAreasAPI.delete(id);
+      if (editingAreaId === id) resetAreaForm();
+      await fetchAreas();
+    } catch {
+      alert('Failed to delete service area');
+    }
+  };
+
+  const handleTestPoint = async () => {
+    try {
+      const res = await serviceAreasAPI.check({
+        lat: parseFloat(testPoint.lat),
+        lng: parseFloat(testPoint.lng),
+      });
+      setTestResult(res.data);
+    } catch {
+      setTestResult({ allowed: false, message: 'Failed to test coordinates.' });
+    }
+  };
 
   const handleCreateCity = async () => {
     if (!cityForm.name) return;
@@ -100,21 +244,189 @@ export default function Locations() {
     )},
   ];
 
-  if (loadingCities || loadingZones) return <LoadingState text="Loading locations & zones..." />;
-  if (errorCities || errorZones) return <ErrorState message={errorCities || errorZones} onRetry={() => { refetchCities(); refetchZones(); }} />;
+  if (tab !== 'geofences' && (loadingCities || loadingZones)) return <LoadingState text="Loading locations & zones..." />;
+  if (tab !== 'geofences' && (errorCities || errorZones)) return <ErrorState message={errorCities || errorZones} onRetry={() => { refetchCities(); refetchZones(); }} />;
 
   return (
     <div>
-      <PageHeader title="Cities & Zones" subtitle="Manage service areas and operational zones" breadcrumb={['Locations']}>
-        <button className="btn btn-primary" onClick={() => setShowModal(true)}>
-          <Plus size={15} /> {tab === 'cities' ? 'Add City' : 'Add Zone'}
-        </button>
+      <PageHeader title="Cities & Geofence Zones" subtitle="Draw custom service areas on the map and control where RaahGo operates" breadcrumb={['Locations']}>
+        {tab !== 'geofences' && (
+          <button className="btn btn-primary" onClick={() => setShowModal(true)}>
+            <Plus size={15} /> {tab === 'cities' ? 'Add City' : 'Add Zone'}
+          </button>
+        )}
       </PageHeader>
 
       <div className="tabs">
+        <button className={`tab${tab==='geofences'?' active':''}`} onClick={() => setTab('geofences')}>🧭 Service Areas Map ({areas.length})</button>
         <button className={`tab${tab==='cities'?' active':''}`} onClick={() => setTab('cities')}>🏙️ Cities ({cities.length})</button>
         <button className={`tab${tab==='zones'?' active':''}`} onClick={() => setTab('zones')}>🗺️ Zones ({zones.length})</button>
       </div>
+
+      {tab === 'geofences' && (
+        <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 1fr', gap: 20 }}>
+          {/* Interactive Polygon Map */}
+          <div className="card" style={{ padding: 14 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+              <div>
+                <h3 style={{ fontSize: 15, fontWeight: 700 }}>Click Map to Draw Custom Boundary</h3>
+                <p style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                  Points selected: <strong>{areaForm.polygon_geojson.length}</strong> (minimum 3 points to save polygon)
+                </p>
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  className="btn btn-sm btn-secondary"
+                  onClick={() => setAreaForm(p => ({ ...p, polygon_geojson: p.polygon_geojson.slice(0, -1) }))}
+                  disabled={areaForm.polygon_geojson.length === 0}
+                >
+                  <Undo2 size={13} /> Undo
+                </button>
+                <button
+                  className="btn btn-sm btn-secondary"
+                  onClick={() => setAreaForm(p => ({ ...p, polygon_geojson: [] }))}
+                  disabled={areaForm.polygon_geojson.length === 0}
+                >
+                  <Eraser size={13} /> Clear
+                </button>
+              </div>
+            </div>
+
+            <div style={{ height: 440, borderRadius: 10, overflow: 'hidden', border: '1px solid var(--border-light)' }}>
+              <MapContainer center={DEFAULT_CENTER} zoom={11} style={{ height: '100%', width: '100%' }}>
+                <TileLayer url="/api/v1/services/tiles/{z}/{x}/{y}.png" />
+                <MapClickHandler onAddPoint={handleAddPolygonPoint} />
+
+                {/* Existing saved areas */}
+                {areas.map(a => {
+                  const pts = Array.isArray(a.polygon_geojson) ? a.polygon_geojson : [];
+                  if (a.id === editingAreaId) return null;
+                  if (pts.length >= 3) {
+                    return (
+                      <Polygon
+                        key={a.id}
+                        positions={pts}
+                        pathOptions={{
+                          color: a.is_active ? '#16a34a' : '#94a3b8',
+                          fillOpacity: a.is_active ? 0.18 : 0.08,
+                        }}
+                      />
+                    );
+                  }
+                  if (a.center_latitude && a.center_longitude && a.radius_km) {
+                    return (
+                      <Circle
+                        key={a.id}
+                        center={[Number(a.center_latitude), Number(a.center_longitude)]}
+                        radius={Number(a.radius_km) * 1000}
+                        pathOptions={{ color: a.is_active ? '#16a34a' : '#94a3b8', fillOpacity: 0.15 }}
+                      />
+                    );
+                  }
+                  return null;
+                })}
+
+                {/* Currently drawing/editing polygon */}
+                {areaForm.polygon_geojson.length >= 3 && (
+                  <Polygon
+                    positions={areaForm.polygon_geojson}
+                    pathOptions={{ color: '#6c63ff', fillOpacity: 0.25 }}
+                  />
+                )}
+                {areaForm.polygon_geojson.map((pt, idx) => (
+                  <Marker key={idx} position={pt} />
+                ))}
+              </MapContainer>
+            </div>
+
+            {/* Test any coordinate */}
+            <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--border-light)', display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 12, fontWeight: 600 }}>Test Coordinate:</span>
+              <input className="form-control" style={{ width: 120 }} placeholder="Lat" value={testPoint.lat} onChange={e => setTestPoint(p => ({ ...p, lat: e.target.value }))} />
+              <input className="form-control" style={{ width: 120 }} placeholder="Lng" value={testPoint.lng} onChange={e => setTestPoint(p => ({ ...p, lng: e.target.value }))} />
+              <button className="btn btn-sm btn-primary" onClick={handleTestPoint}>Check Point</button>
+              {testResult && (
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, color: testResult.allowed ? '#16a34a' : '#dc2626', fontWeight: 600 }}>
+                  {testResult.allowed ? <CheckCircle2 size={14} /> : <XCircle size={14} />}
+                  {testResult.allowed ? `Allowed (${testResult.service_area || 'All open'})` : testResult.message}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Form + Saved Areas List */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <div className="card">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                <h3 style={{ fontSize: 15, fontWeight: 700 }}>{editingAreaId ? 'Edit Service Area' : 'New Service Area'}</h3>
+                {editingAreaId && (
+                  <button className="btn btn-sm btn-secondary" onClick={resetAreaForm}>Cancel Edit</button>
+                )}
+              </div>
+              <div className="form-row">
+                <div className="form-group">
+                  <label className="form-label">Area Name</label>
+                  <input className="form-control" value={areaForm.name} onChange={e => setAreaForm(p => ({ ...p, name: e.target.value }))} placeholder="e.g. Gurugram Core" />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">City</label>
+                  <input className="form-control" value={areaForm.city} onChange={e => setAreaForm(p => ({ ...p, city: e.target.value }))} placeholder="e.g. Gurugram" />
+                </div>
+              </div>
+              <div className="form-group">
+                <label className="form-label">Description (optional)</label>
+                <input className="form-control" value={areaForm.description} onChange={e => setAreaForm(p => ({ ...p, description: e.target.value }))} placeholder="Operating zone notes" />
+              </div>
+              <div style={{ display: 'flex', gap: 18, marginBottom: 14, fontSize: 13 }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={areaForm.is_active} onChange={e => setAreaForm(p => ({ ...p, is_active: e.target.checked }))} />
+                  Active
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={areaForm.enforce_dropoff} onChange={e => setAreaForm(p => ({ ...p, enforce_dropoff: e.target.checked }))} />
+                  Also enforce dropoff inside area
+                </label>
+              </div>
+              <button className="btn btn-primary" style={{ width: '100%' }} onClick={handleSaveArea} disabled={submitting}>
+                {submitting ? 'Saving...' : (editingAreaId ? 'Update Service Area' : 'Save Service Area')}
+              </button>
+            </div>
+
+            <div className="card">
+              <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 10 }}>Saved Service Areas ({areas.length})</h3>
+              {loadingAreas ? (
+                <p style={{ fontSize: 12, color: 'var(--text-muted)' }}>Loading...</p>
+              ) : areas.length === 0 ? (
+                <p style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                  No custom areas added yet. While empty, bookings are allowed everywhere. Draw a polygon on the map and save to enable restriction.
+                </p>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {areas.map(a => (
+                    <div key={a.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: 10, borderRadius: 8, border: '1px solid var(--border-light)' }}>
+                      <div>
+                        <div style={{ fontWeight: 600, fontSize: 13 }}>{a.name}</div>
+                        <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                          {a.city || 'Custom'} • {(a.polygon_geojson || []).length} points • {a.is_active ? 'Active' : 'Paused'}
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <button className="btn btn-sm btn-secondary" title="Edit on map" onClick={() => handleEditArea(a)}>Edit</button>
+                        <button className="btn btn-sm btn-secondary" title={a.is_active ? 'Pause' : 'Activate'} onClick={() => handleToggleArea(a)}>
+                          <Power size={13} />
+                        </button>
+                        <button className="btn btn-sm btn-danger" title="Delete" onClick={() => handleDeleteArea(a.id)}>
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {tab === 'cities' && (
         <>
@@ -161,18 +473,16 @@ export default function Locations() {
           </>}
         >
           {tab === 'cities' ? (
-            <>
-              <div className="form-row">
-                <div className="form-group">
-                  <label className="form-label">City Name</label>
-                  <input className="form-control" value={cityForm.name} onChange={e => setCityForm({...cityForm, name: e.target.value})} placeholder="e.g. Gurugram" />
-                </div>
-                <div className="form-group">
-                  <label className="form-label">State</label>
-                  <input className="form-control" value={cityForm.state} onChange={e => setCityForm({...cityForm, state: e.target.value})} placeholder="e.g. Haryana" />
-                </div>
+            <div className="form-row">
+              <div className="form-group">
+                <label className="form-label">City Name</label>
+                <input className="form-control" value={cityForm.name} onChange={e => setCityForm({...cityForm, name: e.target.value})} placeholder="e.g. Gurugram" />
               </div>
-            </>
+              <div className="form-group">
+                <label className="form-label">State</label>
+                <input className="form-control" value={cityForm.state} onChange={e => setCityForm({...cityForm, state: e.target.value})} placeholder="e.g. Haryana" />
+              </div>
+            </div>
           ) : (
             <>
               <div className="form-row">

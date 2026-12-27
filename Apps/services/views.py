@@ -9,20 +9,23 @@ logger = logging.getLogger(__name__)
 _photon_down_until = 0.0
 _PHOTON_COOLDOWN_SECONDS = 60.0
 from django.http import HttpResponse, Http404
-from django.views.decorators.cache import cache_page
+from django.core.cache import cache
 from rest_framework import viewsets, status
 from rest_framework.decorators import action, permission_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
-from .models import Service
-from .serializers import ServiceSerializer
+from .models import Service, ServiceArea
+from .serializers import ServiceSerializer, ServiceAreaSerializer
+from .config import get_runtime_setting
+from .geofence import check_service_area
 from users.models import SystemSetting
 
 INDIA_BBOX = '68.1,6.5,97.4,35.5'
 
 
 def _get_google_maps_key():
-    return (os.getenv('GOOGLE_MAPS_API_KEY') or SystemSetting.get_setting('maps_api_key') or '').strip()
+    # Admin SystemSetting takes priority; .env is only an optional fallback.
+    return get_runtime_setting('maps_api_key', 'GOOGLE_MAPS_API_KEY', '', cast=str).strip()
 
 
 def _is_google_maps_active():
@@ -63,14 +66,21 @@ def _decode_google_polyline(polyline_str):
     return coords
 
 
-@cache_page(60 * 60 * 24)
 def tile_proxy_view(request, z, x, y):
     """
     Backend Dynamic Map Tile Proxy API
     Fetches map tiles dynamically based on SystemSetting ('maps_provider': 'google' vs 'openstreetmap' vs 'cartodb').
+    Caches per provider so switching maps_provider in Admin takes effect immediately.
     URL: /api/v1/services/tiles/<z>/<x>/<y>.png
     """
-    provider = (SystemSetting.get_setting('maps_provider') or 'openstreetmap').lower()
+    provider = (request.GET.get('p') or SystemSetting.get_setting('maps_provider') or 'openstreetmap').lower()
+    cache_key = f"raahgo_tile:{provider}:{z}:{x}:{y}"
+    cached = cache.get(cache_key)
+    if cached:
+        content, content_type = cached
+        response = HttpResponse(content, content_type=content_type)
+        response['Cache-Control'] = 'public, max-age=86400'
+        return response
 
     if 'google' in provider:
         tile_url = f"https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}"
@@ -94,7 +104,9 @@ def tile_proxy_view(request, z, x, y):
     try:
         resp = requests.get(tile_url, headers=headers, timeout=5)
         if resp.status_code == 200:
-            response = HttpResponse(resp.content, content_type=resp.headers.get('Content-Type', 'image/png'))
+            content_type = resp.headers.get('Content-Type', 'image/png')
+            cache.set(cache_key, (resp.content, content_type), 60 * 60 * 24)
+            response = HttpResponse(resp.content, content_type=content_type)
             response['Cache-Control'] = 'public, max-age=86400'
             return response
         else:
@@ -104,7 +116,7 @@ def tile_proxy_view(request, z, x, y):
             fallback_resp = requests.get(fallback_url, headers={'User-Agent': 'RaahGo-Map-Fallback/1.0'}, timeout=5)
             if fallback_resp.status_code == 200:
                 response = HttpResponse(fallback_resp.content, content_type='image/png')
-                response['Cache-Control'] = 'public, max-age=86400'
+                response['Cache-Control'] = 'public, max-age=3600'
                 return response
             return HttpResponse(status=resp.status_code)
     except Exception as e:
@@ -120,6 +132,36 @@ def calculate_distance(lat1, lon1, lat2, lon2):
          math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(dLon / 2) ** 2)
     c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
     return R * c
+
+
+class ServiceAreaViewSet(viewsets.ModelViewSet):
+    """
+    CRUD endpoint for custom polygon/circle Service Areas (geofences).
+    - GET /api/v1/services/areas/          -> list active areas (or ?all=true for admin)
+    - POST /api/v1/services/areas/check/   -> check if {"lat": ..., "lng": ...} is serviceable
+    """
+    serializer_class = ServiceAreaSerializer
+    permission_classes = [AllowAny]
+
+    def get_queryset(self):
+        qs = ServiceArea.objects.all()
+        if str(self.request.query_params.get('all', '')).lower() != 'true':
+            qs = qs.filter(is_active=True)
+        return qs
+
+    @action(detail=False, methods=['post'], url_path='check', permission_classes=[AllowAny])
+    def check_location(self, request):
+        lat = request.data.get('lat') or request.data.get('latitude')
+        lng = request.data.get('lng') or request.data.get('longitude')
+        dlat = request.data.get('dropoff_lat') or request.data.get('dropoff_latitude')
+        dlng = request.data.get('dropoff_lng') or request.data.get('dropoff_longitude')
+        allowed, area, msg = check_service_area(lat, lng, dropoff_lat=dlat, dropoff_lng=dlng)
+        return Response({
+            'allowed': allowed,
+            'service_area': area.name if area else None,
+            'city': area.city if area else None,
+            'message': msg or 'Location is inside an active service area.',
+        }, status=status.HTTP_200_OK)
 
 
 class ServiceViewSet(viewsets.ModelViewSet):
@@ -138,8 +180,10 @@ class ServiceViewSet(viewsets.ModelViewSet):
         support_phone = SystemSetting.get_setting('support_phone') or '+91 1800-XXX-XXXX'
         track_interval = int(SystemSetting.get_setting('track_interval') or 10)
         cashback_enabled = str(SystemSetting.get_setting('cashback_enabled', 'true')).lower() == 'true'
-        customer_wait_time = int(SystemSetting.get_setting('customer_wait_time', '5') or 5)
-        driver_wait_time = int(SystemSetting.get_setting('driver_wait_time', '5') or 5)
+        customer_wait_time = get_runtime_setting('customer_wait_time', None, 5, cast=int)
+        driver_wait_time = get_runtime_setting('driver_wait_time', None, 5, cast=int)
+        enforce_service_area = get_runtime_setting('enforce_service_area', 'ENFORCE_SERVICE_AREA', True, cast=bool)
+        active_areas = ServiceArea.objects.filter(is_active=True).values('id', 'name', 'city', 'radius_km', 'enforce_dropoff')
 
         return Response({
             'app_name': app_name,
@@ -152,7 +196,9 @@ class ServiceViewSet(viewsets.ModelViewSet):
             'cashback_enabled': cashback_enabled,
             'customer_wait_time': customer_wait_time,
             'driver_wait_time': driver_wait_time,
-            'tile_url': '/api/v1/services/tiles/{z}/{x}/{y}.png',
+            'enforce_service_area': enforce_service_area,
+            'active_service_areas': list(active_areas),
+            'tile_url': f'/api/v1/services/tiles/{{z}}/{{x}}/{{y}}.png?p={provider}',
         }, status=status.HTTP_200_OK)
 
     # 1. Backend Autocomplete Location Search API Endpoint (India Only, Proximity Biased)

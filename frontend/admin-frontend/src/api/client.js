@@ -399,6 +399,15 @@ export const reportsAPI = {
   exportRevenue: () => api.get('/api/admin/reports/revenue/export/', { responseType: 'blob' }),
 };
 
+// ── SERVICE AREAS (POLYGON GEOFENCING) ───────────────────
+export const serviceAreasAPI = {
+  list: (all = true) => api.get(`/api/v1/services/areas/${all ? '?all=true' : ''}`),
+  create: (data) => api.post('/api/v1/services/areas/', data),
+  update: (id, data) => api.patch(`/api/v1/services/areas/${id}/`, data),
+  delete: (id) => api.delete(`/api/v1/services/areas/${id}/`),
+  check: (data) => api.post('/api/v1/services/areas/check/', data),
+};
+
 // ── SETTINGS ─────────────────────────────────────────────
 export const settingsAPI = {
   list: () => api.get('/api/admin/settings/'),

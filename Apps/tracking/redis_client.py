@@ -95,7 +95,8 @@ class RedisPresenceService:
 
         r = get_redis_client()
         now = time.time()
-        ttl = int(os.getenv('DRIVER_PRESENCE_TTL_SECONDS', 60))
+        from services.config import get_runtime_setting
+        ttl = get_runtime_setting('driver_presence_ttl_seconds', 'DRIVER_PRESENCE_TTL_SECONDS', 60, cast=int)
         norm_vtype = cls._normalize_vtype(vehicle_type)
 
         presence_key = f"driver:presence:{driver_id}"
@@ -140,7 +141,8 @@ class RedisPresenceService:
         """Update driver heartbeat timestamp and refresh key expiration."""
         r = get_redis_client()
         now = time.time()
-        ttl = int(os.getenv('DRIVER_PRESENCE_TTL_SECONDS', 60))
+        from services.config import get_runtime_setting
+        ttl = get_runtime_setting('driver_presence_ttl_seconds', 'DRIVER_PRESENCE_TTL_SECONDS', 60, cast=int)
         presence_key = f"driver:presence:{driver_id}"
         try:
             if r.exists(presence_key):
@@ -349,7 +351,8 @@ class RedisPresenceService:
         """
         r = get_redis_client()
         now = time.time()
-        timeout = int(os.getenv('DRIVER_HEARTBEAT_TIMEOUT_SECONDS', 30))
+        from services.config import get_runtime_setting
+        timeout = get_runtime_setting('driver_heartbeat_timeout_seconds', 'DRIVER_HEARTBEAT_TIMEOUT_SECONDS', 30, cast=int)
         norm_vtype = cls._normalize_vtype(vehicle_type) if vehicle_type else None
         geo_key = f"drivers:geo:{norm_vtype}" if norm_vtype else "drivers:geo"
         excluded_set = set(str(d) for d in (excluded_driver_ids or []))

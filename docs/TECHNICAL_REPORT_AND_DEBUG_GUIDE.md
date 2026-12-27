@@ -197,6 +197,8 @@ The following fixes were implemented directly in the codebase during this review
 | 9 | **Medium** | `Apps/bookings/models.py` | No centralized definition of valid `Booking` status transitions. | Added `ALLOWED_TRANSITIONS` dictionary and `can_transition_to(new_status)` method on `Booking`. |
 | 10 | **High** | `Apps/users/driver_auth_views.py`, `Apps/users/customer_views.py` | `User.is_active` defaults to `False`, so verifying OTP logged `Creating token for inactive user` and caused JWT/WebSocket auth checks (`is_active=True`) to reject new drivers/customers. | Explicitly set `user.is_active = True` in `DriverVerifyOTPView`, `DriverVerifySignupOTPView`, and `CustomerVerifyOTPView` before `issue_tokens_for_user()` (keeping `is_verified = False` for pending Driver KYC). |
 | 11 | **Medium** | `Apps/users/views.py`, `Apps/users/driver_auth_views.py`, `Apps/users/customer_views.py` | `send_otp_email()` was only called when `email` was provided; phone-only OTP/register requests sent no email. | Upgraded `send_otp_email(email, otp_code, target=None, role=None, purpose=None)` to fall back to `OTP_NOTIFICATION_EMAIL` or `EMAIL_HOST_USER` when no email is supplied, and wired it into `DriverSendOTPView`, `DriverSignupView`, `DriverResendOTPView`, `CustomerSendOTPView`, and `CustomerSignupView` with `'email_sent'` in the response. |
+| 12 | **Feature** | `Apps/services/models.py`, `Apps/services/geofence.py`, `Apps/services/views.py`, `Apps/services/admin.py` | No city/polygon geofencing to restrict bookings and drivers to active operating areas. | Added `ServiceArea` model (custom **polygon GeoJSON** with Ray-Casting check + optional circle fallback), Django Admin editor, `/api/v1/services/areas/` CRUD + `/check/` endpoint, and enforced it in `BookingViewSet.perform_create`, `CustomerRidesView.post`, and `DriverStatusOnlineView` (fail-open when zero active zones exist). |
+| 13 | **Feature** | `Apps/services/config.py`, `Apps/users/admin.py`, `Apps/bookings/matching_service.py`, `Apps/tracking/redis_client.py` | Operational configs (matching radius, offer window, deadline, heartbeat timeout, presence TTL, OTP fallback email, etc.) required editing `.env` and restarting the server. | Added `get_runtime_setting()` (priority: **Admin `SystemSetting` → `.env` → default**), registered `SystemSetting` in Django Admin with inline editing, added `seed_system_settings` command, and wired matching, Redis presence/heartbeat, and OTP email fallback to read live from Admin settings. *(Secrets like `SECRET_KEY`, `DB_PASSWORD`, and `EMAIL_HOST_PASSWORD` stay in `.env`.)* |
 
 ---
 
@@ -300,9 +302,21 @@ Format: `[YYYY-MM-DD HH:MM:SS] LEVEL logger: message`
 2. **Phone-only OTP email fallback** — `send_otp_email()` resolves recipient in this order:
    - Explicit `email` passed in request
    - Existing user's `email` on the account
+   - `SystemSetting('otp_notification_email')` (editable in Django Admin)
    - `OTP_NOTIFICATION_EMAIL` env var
    - `EMAIL_HOST_USER` env var (from `.env`)
 3. Check the API response field `"email_sent": true/false`. If `false`, check `logs/raahgo.log` for SMTP errors (`EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_USE_TLS`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`).
+
+### Problem 8: Booking / Driver Rejected with `OUTSIDE_SERVICE_AREA`
+1. Open **Django Admin → Service Areas (Geofences)** (`/admin/services/servicearea/`) or query `GET /api/v1/services/areas/?all=true`.
+2. Check if at least one `ServiceArea` has `is_active = True`. (When zero areas are active, all locations are allowed.)
+3. Verify `polygon_geojson` contains at least 3 `[lat, lng]` points (or a valid GeoJSON `Polygon`). If empty, `center_latitude`, `center_longitude`, and `radius_km` are used as fallback.
+4. Test any point directly:
+   ```
+   POST /api/v1/services/areas/check/
+   { "lat": 28.4595, "lng": 77.0266 }
+   ```
+5. To temporarily disable geofencing without deleting zones, set `SystemSetting` key `enforce_service_area` to `false` in Django Admin.
 
 ---
 

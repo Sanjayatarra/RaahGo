@@ -801,6 +801,19 @@ class DriverStatusOnlineView(APIView):
         # Pick and save rider's / driver's current location to DB
         lat = request.data.get('latitude') or request.data.get('lat') or request.query_params.get('driver_lat') or request.query_params.get('lat')
         lng = request.data.get('longitude') or request.data.get('lng') or request.data.get('lon') or request.query_params.get('driver_lng') or request.query_params.get('lng')
+
+        # Enforce active custom ServiceArea polygon/circle geofence (managed in Admin)
+        check_lat = lat if lat is not None else driver.current_latitude
+        check_lng = lng if lng is not None else driver.current_longitude
+        if check_lat is not None and check_lng is not None:
+            from services.geofence import check_service_area
+            area_ok, _, area_err = check_service_area(check_lat, check_lng)
+            if not area_ok:
+                return Response({
+                    'error': area_err,
+                    'code': 'OUTSIDE_SERVICE_AREA',
+                    'is_online': False
+                }, status=status.HTTP_403_FORBIDDEN)
         heading = request.data.get('heading', 0)
         speed = request.data.get('speed', 0)
 

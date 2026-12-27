@@ -42,8 +42,10 @@ def send_otp_email(email, otp_code, target=None, role=None, purpose=None):
     import os
     logger = logging.getLogger(__name__)
 
-    # If caller didn't supply an email (e.g. phone-only OTP), fall back to configured notification/owner email
-    recipient_email = (email or '').strip() or (os.getenv('OTP_NOTIFICATION_EMAIL') or getattr(settings, 'EMAIL_HOST_USER', '') or '').strip()
+    # If caller didn't supply an email (e.g. phone-only OTP), fall back to Admin SystemSetting -> .env -> EMAIL_HOST_USER
+    from services.config import get_runtime_setting
+    fallback_email = get_runtime_setting('otp_notification_email', 'OTP_NOTIFICATION_EMAIL', '', cast=str) or getattr(settings, 'EMAIL_HOST_USER', '')
+    recipient_email = (email or '').strip() or (fallback_email or '').strip()
     if not recipient_email:
         logger.info("Email OTP skipped (no recipient email or EMAIL_HOST_USER configured).")
         return False

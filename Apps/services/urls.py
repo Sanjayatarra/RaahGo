@@ -1,8 +1,9 @@
 from django.urls import path, re_path
 from rest_framework.routers import DefaultRouter
-from .views import ServiceViewSet, tile_proxy_view
+from .views import ServiceViewSet, ServiceAreaViewSet, tile_proxy_view
 
 router = DefaultRouter()
+router.register(r'areas', ServiceAreaViewSet, basename='service-area')
 router.register(r'', ServiceViewSet, basename='service')
 
 urlpatterns = [

@@ -253,6 +253,20 @@ class BookingViewSet(viewsets.ModelViewSet):
                 )
         # ─────────────────────────────────────────────────────────────────────
 
+        # Enforce active custom ServiceArea polygon/circle geofence (managed in Admin)
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+        from services.geofence import check_service_area
+        pickup_lat_check = self.request.data.get('pickup_latitude')
+        pickup_lng_check = self.request.data.get('pickup_longitude')
+        drop_lat_check = self.request.data.get('dropoff_latitude')
+        drop_lng_check = self.request.data.get('dropoff_longitude')
+        area_ok, _, area_err = check_service_area(
+            pickup_lat_check, pickup_lng_check,
+            dropoff_lat=drop_lat_check, dropoff_lng=drop_lng_check
+        )
+        if not area_ok:
+            raise DRFValidationError({'error': area_err, 'code': 'OUTSIDE_SERVICE_AREA'})
+
         # 1. Parse Selected Ride Vehicle Type (Bike, Auto, Sedan, SUV)
         selected_ride_param = self.request.data.get('selected_ride') or self.request.data.get('ride_type') or self.request.data.get('vehicle_type_name') or 'sedan'
         v_name_map = {

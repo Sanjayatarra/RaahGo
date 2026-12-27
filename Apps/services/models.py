@@ -19,3 +19,41 @@ class Service(models.Model):
 
     def __str__(self):
         return f"{self.name} ({self.code})"
+
+
+class ServiceArea(models.Model):
+    """Custom polygon/circle operating zone managed from Django Admin or Admin UI."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=120, unique=True)
+    city = models.CharField(max_length=100, blank=True, default='')
+    polygon_geojson = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Custom boundary polygon: [[lat, lng], ...] or GeoJSON Polygon object."
+    )
+    center_latitude = models.DecimalField(max_digits=10, decimal_places=7, null=True, blank=True)
+    center_longitude = models.DecimalField(max_digits=10, decimal_places=7, null=True, blank=True)
+    radius_km = models.DecimalField(
+        max_digits=6,
+        decimal_places=2,
+        default=20.00,
+        help_text="Fallback radius (km) used only when polygon_geojson has fewer than 3 points."
+    )
+    enforce_dropoff = models.BooleanField(
+        default=False,
+        help_text="If enabled, dropoff coordinates must also fall inside an active service area."
+    )
+    is_active = models.BooleanField(default=True)
+    description = models.TextField(blank=True, null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'service_areas'
+        verbose_name = 'Service Area (Geofence)'
+        verbose_name_plural = 'Service Areas (Geofences)'
+        ordering = ['city', 'name']
+
+    def __str__(self):
+        status_label = 'Active' if self.is_active else 'Inactive'
+        return f"{self.name} ({self.city or 'Custom'}) [{status_label}]"

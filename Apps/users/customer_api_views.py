@@ -502,6 +502,12 @@ class CustomerRidesView(APIView):
         d_lng = drop_data.get('longitude') or request.data.get('dropoff_longitude') or 77.3910
         d_addr = drop_data.get('address') or request.data.get('dropoff_address', 'Selected Destination')
 
+        # Enforce active custom ServiceArea polygon/circle geofence (managed in Admin)
+        from services.geofence import check_service_area
+        area_ok, _, area_err = check_service_area(p_lat, p_lng, dropoff_lat=d_lat, dropoff_lng=d_lng)
+        if not area_ok:
+            return Response({'error': area_err, 'code': 'OUTSIDE_SERVICE_AREA'}, status=status.HTTP_400_BAD_REQUEST)
+
         v_type_name = request.data.get('vehicle_type') or request.data.get('selected_ride', 'bike')
         dist_km = Decimal(str(request.data.get('distance_km', '5.0')))
         fare = Decimal(str(request.data.get('total_fare', request.data.get('base_fare', '65.0'))))

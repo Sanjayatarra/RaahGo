@@ -84,12 +84,13 @@ class MatchingService:
         - Expands radius from 2 km to 5 km when candidates are scarce.
         - Stops immediately upon assignment or cancellation.
         """
-        # Load configuration parameters directly from environment / .env
-        initial_radius_km = float(os.getenv('MATCHING_INITIAL_RADIUS_KM', 2.0))
-        max_radius_km = float(os.getenv('MATCHING_MAX_RADIUS_KM', 5.0))
-        offer_window_sec = int(os.getenv('MATCHING_OFFER_WINDOW_SECONDS', 15))
-        deadline_sec = int(os.getenv('MATCHING_OVERALL_DEADLINE_SECONDS', 60))
-        concurrent_offers_count = int(os.getenv('MATCHING_CONCURRENT_OFFERS', 3))
+        # Load configuration parameters from Admin SystemSetting (fallback to .env / defaults)
+        from services.config import get_runtime_setting
+        initial_radius_km = get_runtime_setting('matching_initial_radius_km', 'MATCHING_INITIAL_RADIUS_KM', 2.0, cast=float)
+        max_radius_km = get_runtime_setting('matching_max_radius_km', 'MATCHING_MAX_RADIUS_KM', 5.0, cast=float)
+        offer_window_sec = get_runtime_setting('matching_offer_window_seconds', 'MATCHING_OFFER_WINDOW_SECONDS', 15, cast=int)
+        deadline_sec = get_runtime_setting('matching_overall_deadline_seconds', 'MATCHING_OVERALL_DEADLINE_SECONDS', 60, cast=int)
+        concurrent_offers_count = get_runtime_setting('matching_concurrent_offers', 'MATCHING_CONCURRENT_OFFERS', 3, cast=int)
 
         start_time = time.time()
         deadline_time = start_time + deadline_sec
