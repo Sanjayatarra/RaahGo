@@ -195,6 +195,8 @@ The following fixes were implemented directly in the codebase during this review
 | 7 | **Medium** | `project/settings.py` | `SECRET_KEY`, `DEBUG = True`, and `CORS_ALLOW_ALL_ORIGINS = True` were hardcoded. | Loaded `SECRET_KEY`, `DEBUG`, `CORS_ALLOW_ALL_ORIGINS`, and `CORS_ALLOWED_ORIGINS` from environment variables (with local dev defaults preserved). |
 | 8 | **Medium** | `Apps/drivers/driver_api_views.py` | `DriverEarningsView` hardcoded `0.10` (10%) commission while `DriverRideCompleteView` read `platform_commission_percent` from `SystemSetting`. | Added a shared `get_platform_commission_percent()` helper used in both views. |
 | 9 | **Medium** | `Apps/bookings/models.py` | No centralized definition of valid `Booking` status transitions. | Added `ALLOWED_TRANSITIONS` dictionary and `can_transition_to(new_status)` method on `Booking`. |
+| 10 | **High** | `Apps/users/driver_auth_views.py`, `Apps/users/customer_views.py` | `User.is_active` defaults to `False`, so verifying OTP logged `Creating token for inactive user` and caused JWT/WebSocket auth checks (`is_active=True`) to reject new drivers/customers. | Explicitly set `user.is_active = True` in `DriverVerifyOTPView`, `DriverVerifySignupOTPView`, and `CustomerVerifyOTPView` before `issue_tokens_for_user()` (keeping `is_verified = False` for pending Driver KYC). |
+| 11 | **Medium** | `Apps/users/views.py`, `Apps/users/driver_auth_views.py`, `Apps/users/customer_views.py` | `send_otp_email()` was only called when `email` was provided; phone-only OTP/register requests sent no email. | Upgraded `send_otp_email(email, otp_code, target=None, role=None, purpose=None)` to fall back to `OTP_NOTIFICATION_EMAIL` or `EMAIL_HOST_USER` when no email is supplied, and wired it into `DriverSendOTPView`, `DriverSignupView`, `DriverResendOTPView`, `CustomerSendOTPView`, and `CustomerSignupView` with `'email_sent'` in the response. |
 
 ---
 
@@ -293,6 +295,15 @@ Format: `[YYYY-MM-DD HH:MM:SS] LEVEL logger: message`
    ```
 3. Check Redis Channels layer health (DB `1` by default via `REDIS_CHANNEL_URL`).
 
+### Problem 7: OTP Email Not Sent or `Creating token for inactive user` Warning
+1. **Inactive user warning** — Verify `user.is_active == True` in MySQL (`users` table). Newly verified drivers/customers are now activated automatically inside `DriverVerifyOTPView`, `DriverVerifySignupOTPView`, and `CustomerVerifyOTPView`. Note: `is_verified` remains `False` for drivers until KYC approval.
+2. **Phone-only OTP email fallback** — `send_otp_email()` resolves recipient in this order:
+   - Explicit `email` passed in request
+   - Existing user's `email` on the account
+   - `OTP_NOTIFICATION_EMAIL` env var
+   - `EMAIL_HOST_USER` env var (from `.env`)
+3. Check the API response field `"email_sent": true/false`. If `false`, check `logs/raahgo.log` for SMTP errors (`EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_USE_TLS`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`).
+
 ---
 
 ## 9. Quick Verification Commands
@@ -301,7 +312,7 @@ Run from `d:\Sanjay\my_dir\testing\RaahGo`:
 
 ```powershell
 # 1. Check Python syntax of modified files
-.\venv\Scripts\python.exe -m py_compile Apps\tracking\redis_client.py Apps\tracking\consumers.py Apps\wallets\views.py Apps\drivers\driver_api_views.py Apps\bookings\models.py project\settings.py
+.\venv\Scripts\python.exe -m py_compile Apps\tracking\redis_client.py Apps\tracking\consumers.py Apps\wallets\views.py Apps\drivers\driver_api_views.py Apps\bookings\models.py Apps\users\views.py Apps\users\driver_auth_views.py Apps\users\customer_views.py project\settings.py
 
 # 2. Django system check
 .\venv\Scripts\python.exe manage.py check

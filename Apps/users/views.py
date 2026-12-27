@@ -37,12 +37,15 @@ def get_target_role(request):
     return User.RoleChoices.CUSTOMER
 
 
-def send_otp_email(email, otp_code):
+def send_otp_email(email, otp_code, target=None, role=None, purpose=None):
     import logging
     import os
     logger = logging.getLogger(__name__)
 
-    if not email:
+    # If caller didn't supply an email (e.g. phone-only OTP), fall back to configured notification/owner email
+    recipient_email = (email or '').strip() or (os.getenv('OTP_NOTIFICATION_EMAIL') or getattr(settings, 'EMAIL_HOST_USER', '') or '').strip()
+    if not recipient_email:
+        logger.info("Email OTP skipped (no recipient email or EMAIL_HOST_USER configured).")
         return False
 
     env_enabled = os.getenv('EMAIL_ENABLED')
@@ -55,28 +58,33 @@ def send_otp_email(email, otp_code):
         email_enabled = has_creds or db_enabled
 
     if not email_enabled:
-        logger.info("Email OTP skipped for %s (EMAIL_HOST_USER/EMAIL_HOST_PASSWORD not configured in .env).", email)
+        logger.info("Email OTP skipped for %s (EMAIL_HOST_USER/EMAIL_HOST_PASSWORD not configured in .env).", recipient_email)
         return False
 
     if not getattr(settings, 'EMAIL_HOST_USER', None) or not getattr(settings, 'EMAIL_HOST_PASSWORD', None):
-        logger.warning("Email OTP cannot be sent to %s: EMAIL_HOST_USER or EMAIL_HOST_PASSWORD missing in .env.", email)
+        logger.warning("Email OTP cannot be sent to %s: EMAIL_HOST_USER or EMAIL_HOST_PASSWORD missing in .env.", recipient_email)
         return False
+
+    context_bits = [b for b in [role, purpose] if b]
+    subject_suffix = f" ({' / '.join(context_bits)})" if context_bits else ""
+    target_line = f"Account / Target: {target}\n" if target else ""
 
     try:
         send_mail(
-            subject='RaahGo - Your Verification OTP Code',
+            subject=f'RaahGo - Your Verification OTP Code{subject_suffix}',
             message=(
+                f'{target_line}'
                 f'Your RaahGo verification OTP code is: {otp_code}\n\n'
                 f'This code is valid for 10 minutes. Do not share it with anyone.'
             ),
             from_email=settings.DEFAULT_FROM_EMAIL,
-            recipient_list=[email],
+            recipient_list=[recipient_email],
             fail_silently=False,
         )
-        logger.info("OTP email sent successfully to %s", email)
+        logger.info("OTP email sent successfully to %s (target=%s)", recipient_email, target or recipient_email)
         return True
     except Exception as e:
-        logger.exception("Failed to send OTP email to %s: %s", email, e)
+        logger.exception("Failed to send OTP email to %s: %s", recipient_email, e)
         return False
 
 

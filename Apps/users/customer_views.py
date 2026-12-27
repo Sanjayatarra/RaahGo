@@ -82,14 +82,21 @@ class CustomerSendOTPView(APIView):
         logger.info("Customer OTP generated | target=%s purpose=%s code=%s", email or phone_number, purpose, otp_code)
         print(f"\n[CUSTOMER API OTP GENERATED] Target: {email or phone_number} | Code: {otp_code}", flush=True)
 
-        if email:
-            send_otp_email(email, otp_code)
+        recipient_email = email or (associated_user.email if associated_user else None)
+        email_sent = send_otp_email(
+            recipient_email,
+            otp_code,
+            target=email or phone_number,
+            role='Customer',
+            purpose=purpose
+        )
 
         return Response({
             'status': 'OTP sent successfully',
             'otp_id': otp_record.id,
             'target': email or phone_number,
-            'otp': otp_code
+            'otp': otp_code,
+            'email_sent': email_sent
         }, status=status.HTTP_201_CREATED)
 
 
@@ -157,6 +164,7 @@ class CustomerVerifyOTPView(APIView):
                 user.is_email_verified = True
             if phone_number:
                 user.is_phone_verified = True
+            user.is_active = True
             user.is_verified = True
             user.save()
 
@@ -222,14 +230,20 @@ class CustomerSignupView(APIView):
         logger.info("Customer signup OTP generated | target=%s user_id=%s code=%s", email or phone_number, user.id, otp_code)
         print(f"\n[CUSTOMER SIGNUP OTP GENERATED] Target: {email or phone_number} | Code: {otp_code}", flush=True)
 
-        if email:
-            send_otp_email(email, otp_code)
+        email_sent = send_otp_email(
+            email or (user.email if user else None),
+            otp_code,
+            target=email or phone_number,
+            role='Customer',
+            purpose='Register'
+        )
 
         return Response({
             'status': 'Customer signup initiated. OTP sent successfully.',
             'user_id': str(user.id),
             'target': email or phone_number,
             'otp': otp_code,
+            'email_sent': email_sent,
             'next_step': 'verify_signup_otp'
         }, status=status.HTTP_201_CREATED)
 

@@ -100,14 +100,21 @@ class DriverSendOTPView(APIView):
 
         print(f"\n[DRIVER API OTP GENERATED] Target: {email or phone_number} | Code: {otp_code}")
 
-        if email:
-            send_otp_email(email, otp_code)
+        recipient_email = email or (associated_user.email if associated_user else None)
+        email_sent = send_otp_email(
+            recipient_email,
+            otp_code,
+            target=email or phone_number,
+            role='Driver',
+            purpose=purpose
+        )
 
         return Response({
             'status': 'OTP sent successfully',
             'otp_id': otp_record.id,
             'target': email or phone_number,
-            'otp': otp_code
+            'otp': otp_code,
+            'email_sent': email_sent
         }, status=status.HTTP_201_CREATED)
 
 
@@ -204,6 +211,7 @@ class DriverVerifyOTPView(APIView):
                 user.is_email_verified = True
             if phone_number:
                 user.is_phone_verified = True
+            user.is_active = True
             user.is_verified = False
             user.save()
 
@@ -287,14 +295,22 @@ class DriverSignupView(APIView):
             expires_at=expires_at
         )
 
-        if email:
-            send_otp_email(email, otp_code)
+        print(f"\n[DRIVER SIGNUP OTP GENERATED] Target: {email or phone_number} | Code: {otp_code}")
+
+        email_sent = send_otp_email(
+            email or (user.email if user else None),
+            otp_code,
+            target=email or phone_number,
+            role='Driver',
+            purpose='Register'
+        )
 
         return Response({
             'status': 'Driver signup initiated. OTP sent successfully.',
             'user_id': str(user.id),
             'target': email or phone_number,
             'otp': otp_code,
+            'email_sent': email_sent,
             'next_step': 'verify_signup_otp'
         }, status=status.HTTP_201_CREATED)
 
@@ -360,6 +376,7 @@ class DriverVerifySignupOTPView(APIView):
                 user.first_name = first_name
             if last_name:
                 user.last_name = last_name
+            user.is_active = True
             user.is_verified = False
             user.save()
 
@@ -659,14 +676,20 @@ class DriverResendOTPView(APIView):
 
         print(f"\n[DRIVER RESEND OTP] Target: {email or phone_number} | Code: {otp_code}")
 
-        if email:
-            from .views import send_otp_email
-            send_otp_email(email, otp_code)
+        recipient_email = email or (associated_user.email if associated_user else None)
+        email_sent = send_otp_email(
+            recipient_email,
+            otp_code,
+            target=email or phone_number,
+            role='Driver',
+            purpose=purpose
+        )
 
         return Response({
             'status': 'OTP resent successfully',
             'otp_id': otp_record.id,
             'target': email or phone_number,
             'otp': otp_code,
+            'email_sent': email_sent,
             'expires_in_seconds': 600,
         }, status=status.HTTP_201_CREATED)
