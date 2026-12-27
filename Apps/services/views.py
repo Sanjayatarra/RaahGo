@@ -199,7 +199,7 @@ class ServiceViewSet(viewsets.ModelViewSet):
             'support_email': support_email,
             'support_phone': support_phone,
             'maps_provider': provider,
-            'maps_api_key': api_key,
+            'has_maps_api_key': bool(api_key),
             'location_suggestion_radius_km': radius,
             'track_interval': track_interval,
             'cashback_enabled': cashback_enabled,
