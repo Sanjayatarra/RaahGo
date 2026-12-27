@@ -57,6 +57,8 @@ urlpatterns = [
     path('auth/signup/', DriverSignupView.as_view(), name='driver-auth-signup'),
     path('auth/verify-signup-otp/', DriverVerifySignupOTPView.as_view(), name='driver-auth-verify-signup-otp'),
     path('auth/complete-profile/', DriverCompleteProfileView.as_view(), name='driver-auth-complete-profile'),
+    path('auth/google-auth/', DriverGoogleAuthView.as_view(), name='driver-auth-google-auth'),
+    path('google-auth/', DriverGoogleAuthView.as_view(), name='driver-google-auth-alias'),
     path('auth/token/refresh/', SingleDeviceTokenRefreshView.as_view(), name='driver-auth-token-refresh'),
     path('token/refresh/', SingleDeviceTokenRefreshView.as_view(), name='driver-token-refresh'),
 
