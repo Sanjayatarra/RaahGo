@@ -21,6 +21,48 @@ from users.models import SystemSetting
 INDIA_BBOX = '68.1,6.5,97.4,35.5'
 
 
+def _get_google_maps_key():
+    return (os.getenv('GOOGLE_MAPS_API_KEY') or SystemSetting.get_setting('maps_api_key') or '').strip()
+
+
+def _is_google_maps_active():
+    provider = (SystemSetting.get_setting('maps_provider') or 'openstreetmap').lower()
+    return 'google' in provider and bool(_get_google_maps_key())
+
+
+def _decode_google_polyline(polyline_str):
+    """Decode Google encoded polyline string into GeoJSON [lng, lat] pairs."""
+    coords = []
+    index = 0
+    lat = 0
+    lng = 0
+    length = len(polyline_str)
+    while index < length:
+        shift = 0
+        result = 0
+        while True:
+            b = ord(polyline_str[index]) - 63
+            index += 1
+            result |= (b & 0x1F) << shift
+            shift += 5
+            if b < 0x20:
+                break
+        lat += ~(result >> 1) if (result & 1) else (result >> 1)
+
+        shift = 0
+        result = 0
+        while True:
+            b = ord(polyline_str[index]) - 63
+            index += 1
+            result |= (b & 0x1F) << shift
+            shift += 5
+            if b < 0x20:
+                break
+        lng += ~(result >> 1) if (result & 1) else (result >> 1)
+        coords.append([lng / 1e5, lat / 1e5])
+    return coords
+
+
 @cache_page(60 * 60 * 24)
 def tile_proxy_view(request, z, x, y):
     """
@@ -130,6 +172,49 @@ class ServiceViewSet(viewsets.ModelViewSet):
 
         headers = {'User-Agent': 'RaahGo-Location-Service/1.0 (India)'}
         results = []
+
+        # 0. Primary when Google Maps is active with API key: Google Places Text Search
+        if _is_google_maps_active():
+            try:
+                g_key = _get_google_maps_key()
+                g_params = {'query': query, 'key': g_key, 'region': 'in', 'language': 'en'}
+                if user_lat and user_lon:
+                    g_params['location'] = f"{user_lat},{user_lon}"
+                    g_params['radius'] = 50000
+                g_resp = requests.get(
+                    'https://maps.googleapis.com/maps/api/place/textsearch/json',
+                    params=g_params,
+                    timeout=5,
+                )
+                if g_resp.status_code == 200:
+                    g_data = g_resp.json()
+                    for place in g_data.get('results', [])[:10]:
+                        loc = place.get('geometry', {}).get('location', {})
+                        plat, plng = loc.get('lat'), loc.get('lng')
+                        if plat is None or plng is None:
+                            continue
+                        dist_km = 99999
+                        if user_lat and user_lon:
+                            try:
+                                dist_km = calculate_distance(float(user_lat), float(user_lon), float(plat), float(plng))
+                            except Exception:
+                                pass
+                        title = place.get('name') or ''
+                        subtitle = place.get('formatted_address') or 'India'
+                        results.append({
+                            'title': title,
+                            'subtitle': subtitle,
+                            'icon': '📍',
+                            'tag': (place.get('types') or ['Location'])[0].replace('_', ' ').title(),
+                            'city': subtitle.split(',')[-2].strip() if ',' in subtitle else '',
+                            'distanceKm': dist_km,
+                            'coordinates': [float(plng), float(plat)],
+                        })
+                if results:
+                    results.sort(key=lambda r: r['distanceKm'])
+                    return Response(results, status=status.HTTP_200_OK)
+            except Exception as e:
+                logger.warning("Google Places search failed (%s). Falling back to Photon/Nominatim.", e)
 
         global _photon_down_until
         try:
@@ -297,33 +382,49 @@ class ServiceViewSet(viewsets.ModelViewSet):
         }
         formatted_address = None
 
+        # 0. Primary when Google Maps is active with API key: Google Geocoding API
+        if _is_google_maps_active():
+            try:
+                g_resp = requests.get(
+                    'https://maps.googleapis.com/maps/api/geocode/json',
+                    params={'latlng': f'{lat},{lon}', 'key': _get_google_maps_key(), 'language': 'en'},
+                    timeout=5,
+                )
+                if g_resp.status_code == 200:
+                    g_results = g_resp.json().get('results', [])
+                    if g_results:
+                        formatted_address = g_results[0].get('formatted_address')
+            except Exception as e:
+                logger.warning("Google Reverse Geocode failed (%s). Falling back to Nominatim.", e)
+
         # 1. Primary: Nominatim Reverse Geocoding
-        try:
-            url = f"https://nominatim.openstreetmap.org/reverse?lat={lat}&lon={lon}&format=json&addressdetails=1&zoom=18"
-            resp = requests.get(url, headers=headers, timeout=5)
+        if not formatted_address:
+            try:
+                url = f"https://nominatim.openstreetmap.org/reverse?lat={lat}&lon={lon}&format=json&addressdetails=1&zoom=18"
+                resp = requests.get(url, headers=headers, timeout=5)
 
-            if resp.status_code == 200:
-                data = resp.json()
-                addr = data.get('address', {})
-                road = (addr.get('road') or addr.get('suburb') or addr.get('neighbourhood') or
-                        addr.get('residential') or addr.get('commercial') or addr.get('amenity') or '')
-                city = (addr.get('city') or addr.get('town') or addr.get('suburb') or
-                        addr.get('district') or addr.get('state_district') or addr.get('county') or '')
-                state = addr.get('state') or ''
+                if resp.status_code == 200:
+                    data = resp.json()
+                    addr = data.get('address', {})
+                    road = (addr.get('road') or addr.get('suburb') or addr.get('neighbourhood') or
+                            addr.get('residential') or addr.get('commercial') or addr.get('amenity') or '')
+                    city = (addr.get('city') or addr.get('town') or addr.get('suburb') or
+                            addr.get('district') or addr.get('state_district') or addr.get('county') or '')
+                    state = addr.get('state') or ''
 
-                parts = [p for p in [road, city, state] if p]
-                if parts:
-                    # Remove consecutive duplicates
-                    clean_parts = []
-                    for p in parts:
-                        if not clean_parts or p.lower() != clean_parts[-1].lower():
-                            clean_parts.append(p)
-                    formatted_address = ', '.join(clean_parts)
-                elif data.get('display_name'):
-                    display_parts = [p.strip() for p in data.get('display_name', '').split(',')]
-                    formatted_address = ', '.join(display_parts[:3])
-        except Exception as e:
-            print(f"[Backend Reverse Geocode Nominatim Error]: {e}")
+                    parts = [p for p in [road, city, state] if p]
+                    if parts:
+                        # Remove consecutive duplicates
+                        clean_parts = []
+                        for p in parts:
+                            if not clean_parts or p.lower() != clean_parts[-1].lower():
+                                clean_parts.append(p)
+                        formatted_address = ', '.join(clean_parts)
+                    elif data.get('display_name'):
+                        display_parts = [p.strip() for p in data.get('display_name', '').split(',')]
+                        formatted_address = ', '.join(display_parts[:3])
+            except Exception as e:
+                logger.warning("Nominatim Reverse Geocode error: %s", e)
 
         # 2. Fallback: BigDataCloud Client Reverse Geocode
         if not formatted_address:
@@ -382,6 +483,40 @@ class ServiceViewSet(viewsets.ModelViewSet):
         if not all([pLat, pLng, dLat, dLng]):
             return Response({'error': 'pLat, pLng, dLat, dLng required'}, status=status.HTTP_400_BAD_REQUEST)
 
+        # 0. Primary when Google Maps is active with API key: Google Directions API (returned in OSRM format)
+        if _is_google_maps_active():
+            try:
+                g_resp = requests.get(
+                    'https://maps.googleapis.com/maps/api/directions/json',
+                    params={
+                        'origin': f'{pLat},{pLng}',
+                        'destination': f'{dLat},{dLng}',
+                        'mode': 'driving',
+                        'alternatives': 'true',
+                        'key': _get_google_maps_key(),
+                    },
+                    timeout=8,
+                )
+                if g_resp.status_code == 200:
+                    g_data = g_resp.json()
+                    osrm_routes = []
+                    for route in g_data.get('routes', []):
+                        leg = (route.get('legs') or [{}])[0]
+                        poly = route.get('overview_polyline', {}).get('points', '')
+                        osrm_routes.append({
+                            'distance': leg.get('distance', {}).get('value', 0),
+                            'duration': leg.get('duration', {}).get('value', 0),
+                            'geometry': {
+                                'type': 'LineString',
+                                'coordinates': _decode_google_polyline(poly) if poly else [],
+                            },
+                            'legs': route.get('legs', []),
+                        })
+                    if osrm_routes:
+                        return Response({'routes': osrm_routes}, status=status.HTTP_200_OK)
+            except Exception as e:
+                logger.warning("Google Directions failed (%s). Falling back to OSRM.", e)
+
         try:
             url = f"https://router.project-osrm.org/route/v1/driving/{pLng},{pLat};{dLng},{dLat}?overview=full&geometries=geojson&alternatives=true&steps=true"
             headers = {'User-Agent': 'RaahGo-Routing-Service/1.0'}
@@ -390,6 +525,6 @@ class ServiceViewSet(viewsets.ModelViewSet):
             if resp.status_code == 200:
                 return Response(resp.json(), status=status.HTTP_200_OK)
         except Exception as e:
-            print(f"[Backend Route Engine Error]: {e}")
+            logger.warning("OSRM route engine error: %s", e)
 
         return Response({'routes': []}, status=status.HTTP_200_OK)

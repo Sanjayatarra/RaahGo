@@ -1004,8 +1004,8 @@ export default function DriverDetailPage() {
                     scrollWheelZoom={false}
                   >
                     <TileLayer
-                      attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
-                      url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+                      attribution='&copy; Google Maps / OpenStreetMap'
+                      url="/api/v1/services/tiles/{z}/{x}/{y}.png"
                     />
                     <Marker
                       position={[Number(driver.latitude || driver.current_latitude || 28.4415), Number(driver.longitude || driver.current_longitude || 77.0395)]}
