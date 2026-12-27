@@ -103,7 +103,20 @@ class RedisPresenceService:
         geo_all_key = "drivers:geo"
         geo_vtype_key = f"drivers:geo:{norm_vtype}"
 
+        # Determine driver's active ServiceArea (cached, no MySQL hit on hot path)
+        new_area_id = ''
         try:
+            from services.geofence import find_service_area_for_point
+            matched_area = find_service_area_for_point(lat, lng)
+            if matched_area:
+                new_area_id = str(matched_area['id'])
+        except Exception:
+            new_area_id = ''
+
+        try:
+            prev_area_id = r.hget(presence_key, 'service_area_id') or ''
+            prev_vtype = r.hget(presence_key, 'vehicle_type') or norm_vtype
+
             pipe = r.pipeline()
             # 1. Update presence hash
             pipe.hset(presence_key, mapping={
@@ -112,6 +125,7 @@ class RedisPresenceService:
                 'lng': str(lng),
                 'vehicle_type': norm_vtype,
                 'raw_vehicle_type': str(vehicle_type),
+                'service_area_id': new_area_id,
                 'is_online': '1' if is_online else '0',
                 'is_available': '1' if is_available else '0',
                 'active_ride_id': str(active_ride_id or ''),
@@ -122,13 +136,23 @@ class RedisPresenceService:
             })
             pipe.expire(presence_key, ttl)
 
+            # Remove from old city-scoped GEO key if driver moved out or changed vehicle type
+            if prev_area_id and (prev_area_id != new_area_id or prev_vtype != norm_vtype):
+                pipe.zrem(f"drivers:geo:area:{prev_area_id}:{prev_vtype}", str(driver_id))
+
             # 2. Update GEO index only if driver is online and available
             if is_online and is_available and not active_ride_id:
                 pipe.geoadd(geo_all_key, (lng, lat, str(driver_id)))
                 pipe.geoadd(geo_vtype_key, (lng, lat, str(driver_id)))
+                if new_area_id:
+                    pipe.geoadd(f"drivers:geo:area:{new_area_id}:{norm_vtype}", (lng, lat, str(driver_id)))
             else:
                 pipe.zrem(geo_all_key, str(driver_id))
                 pipe.zrem(geo_vtype_key, str(driver_id))
+                if prev_area_id:
+                    pipe.zrem(f"drivers:geo:area:{prev_area_id}:{prev_vtype}", str(driver_id))
+                if new_area_id:
+                    pipe.zrem(f"drivers:geo:area:{new_area_id}:{norm_vtype}", str(driver_id))
 
             pipe.execute()
             return True
@@ -192,6 +216,7 @@ class RedisPresenceService:
         geo_all_key = "drivers:geo"
         try:
             vtype = r.hget(presence_key, 'vehicle_type') or 'standard'
+            area_id = r.hget(presence_key, 'service_area_id') or ''
             geo_vtype_key = f"drivers:geo:{vtype}"
 
             pipe = r.pipeline()
@@ -202,6 +227,8 @@ class RedisPresenceService:
             })
             pipe.zrem(geo_all_key, str(driver_id))
             pipe.zrem(geo_vtype_key, str(driver_id))
+            if area_id:
+                pipe.zrem(f"drivers:geo:area:{area_id}:{vtype}", str(driver_id))
             pipe.execute()
             return True
         except Exception as e:
@@ -242,6 +269,9 @@ class RedisPresenceService:
             if is_online and lat and lng:
                 pipe.geoadd(geo_all_key, (float(lng), float(lat), str(driver_id)))
                 pipe.geoadd(geo_vtype_key, (float(lng), float(lat), str(driver_id)))
+                area_id = data.get('service_area_id') or ''
+                if area_id:
+                    pipe.geoadd(f"drivers:geo:area:{area_id}:{vtype}", (float(lng), float(lat), str(driver_id)))
             pipe.execute()
             return True
         except Exception as e:
@@ -258,6 +288,7 @@ class RedisPresenceService:
         geo_all_key = "drivers:geo"
         try:
             vtype = vehicle_type or r.hget(presence_key, 'vehicle_type') or 'standard'
+            area_id = r.hget(presence_key, 'service_area_id') or ''
             geo_vtype_key = f"drivers:geo:{vtype}"
 
             hset_mapping = {
@@ -272,6 +303,8 @@ class RedisPresenceService:
             pipe.hset(presence_key, mapping=hset_mapping)
             pipe.zrem(geo_all_key, str(driver_id))
             pipe.zrem(geo_vtype_key, str(driver_id))
+            if area_id:
+                pipe.zrem(f"drivers:geo:area:{area_id}:{vtype}", str(driver_id))
             pipe.execute()
             return True
         except Exception as e:
@@ -334,30 +367,28 @@ class RedisPresenceService:
         radius_km: float = 2.0,
         vehicle_type: Optional[str] = None,
         limit: int = 15,
-        excluded_driver_ids: Optional[List[str]] = None
+        excluded_driver_ids: Optional[List[str]] = None,
+        service_area_id: Optional[str] = None
     ) -> List[Dict]:
         """
         Perform spatial search using Redis GEOSEARCH.
-        Filters out:
-        - Mismatched vehicle types
-        - Stale locations / heartbeats older than DRIVER_HEARTBEAT_TIMEOUT_SECONDS (30s)
-        - Drivers not online or not available
-        - Drivers with an active ride
-        - Drivers currently holding an active pending offer reservation
-        - Drivers in excluded_driver_ids (who rejected this ride)
-
-        Also purges stale GEO members encountered during search.
-        Returns a sorted list of eligible candidates with geographic distance.
+        When `service_area_id` is provided, searches the city-scoped GEO index
+        (`drivers:geo:area:<area_id>:<vtype>`) directly for O(log N) city isolation.
         """
         r = get_redis_client()
         now = time.time()
         from services.config import get_runtime_setting
         timeout = get_runtime_setting('driver_heartbeat_timeout_seconds', 'DRIVER_HEARTBEAT_TIMEOUT_SECONDS', 30, cast=int)
         norm_vtype = cls._normalize_vtype(vehicle_type) if vehicle_type else None
-        geo_key = f"drivers:geo:{norm_vtype}" if norm_vtype else "drivers:geo"
+        if service_area_id and norm_vtype:
+            geo_key = f"drivers:geo:area:{service_area_id}:{norm_vtype}"
+        elif norm_vtype:
+            geo_key = f"drivers:geo:{norm_vtype}"
+        else:
+            geo_key = "drivers:geo"
         excluded_set = set(str(d) for d in (excluded_driver_ids or []))
 
-        # Check if index exists for requested vehicle type
+        # Check if index exists for requested city/vehicle type
         if not r.exists(geo_key):
             return []
 

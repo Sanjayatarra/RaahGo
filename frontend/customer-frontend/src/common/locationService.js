@@ -19,6 +19,19 @@ export const fetchLocationSuggestions = async (query, userCoords = null) => {
     const response = await fetch(url);
     if (response.ok) {
       const data = await response.json();
+      if (data && !Array.isArray(data) && data.code === 'OUTSIDE_SERVICE_AREA') {
+        return [{
+          title: 'Service Not Available',
+          subtitle: data.message || 'This service is not available on selected cities.',
+          icon: '🚫',
+          tag: 'Unavailable',
+          city: '',
+          distanceKm: 0,
+          coordinates: null,
+          unavailable: true,
+          message: data.message || 'This service is not available on selected cities.'
+        }];
+      }
       if (Array.isArray(data) && data.length > 0) {
         return data;
       }

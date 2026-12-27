@@ -169,6 +169,10 @@ $$c = 2 \cdot \operatorname{atan2}(\sqrt{a}, \sqrt{1-a}), \qquad d = R \cdot c \
 | `driver:presence:<driver_id>` | Hash | Live lat/lng, vehicle_type, online/available flags, `active_ride_id`, `last_heartbeat` (TTL: `DRIVER_PRESENCE_TTL_SECONDS`, default 60s) |
 | `drivers:geo` | Sorted Set (GEO) | All online & available drivers |
 | `drivers:geo:<norm_vtype>` | Sorted Set (GEO) | Online & available drivers segmented by vehicle type |
+| `drivers:geo:area:<area_id>:<norm_vtype>` | Sorted Set (GEO) | City-scoped online & available drivers (prevents cross-city matching) |
+| `h3:area:<area_id>` | Set | Uber H3 hexagonal cell IDs covering an active `ServiceArea` polygon/circle |
+| `h3:active_areas` | Set | IDs of all active `ServiceArea` records indexed in H3 |
+| `raahgo:active_service_areas` | Django Cache | Cached pre-normalized active `ServiceArea` polygons (auto-invalidated on save/delete) |
 | `driver:offer_reservation:<driver_id>` | String (UUID token) | Exclusive pending offer lock (`SET NX EX`, default 18s) |
 | `dispatch:lock:<booking_id>` | String (`"1"`) | Prevents duplicate matching loops for the same booking (`SET NX EX`, 90s) |
 | `customer:location:<customer_id>` | Hash | Customer live coordinates (TTL: 60s) |
@@ -199,6 +203,8 @@ The following fixes were implemented directly in the codebase during this review
 | 11 | **Medium** | `Apps/users/views.py`, `Apps/users/driver_auth_views.py`, `Apps/users/customer_views.py` | `send_otp_email()` was only called when `email` was provided; phone-only OTP/register requests sent no email. | Upgraded `send_otp_email(email, otp_code, target=None, role=None, purpose=None)` to fall back to `OTP_NOTIFICATION_EMAIL` or `EMAIL_HOST_USER` when no email is supplied, and wired it into `DriverSendOTPView`, `DriverSignupView`, `DriverResendOTPView`, `CustomerSendOTPView`, and `CustomerSignupView` with `'email_sent'` in the response. |
 | 12 | **Feature** | `Apps/services/models.py`, `Apps/services/geofence.py`, `Apps/services/views.py`, `Apps/services/admin.py` | No city/polygon geofencing to restrict bookings and drivers to active operating areas. | Added `ServiceArea` model (custom **polygon GeoJSON** with Ray-Casting check + optional circle fallback), Django Admin editor, `/api/v1/services/areas/` CRUD + `/check/` endpoint, and enforced it in `BookingViewSet.perform_create`, `CustomerRidesView.post`, and `DriverStatusOnlineView` (fail-open when zero active zones exist). |
 | 13 | **Feature** | `Apps/services/config.py`, `Apps/users/admin.py`, `Apps/bookings/matching_service.py`, `Apps/tracking/redis_client.py` | Operational configs (matching radius, offer window, deadline, heartbeat timeout, presence TTL, OTP fallback email, etc.) required editing `.env` and restarting the server. | Added `get_runtime_setting()` (priority: **Admin `SystemSetting` → `.env` → default**), registered `SystemSetting` in Django Admin with inline editing, added `seed_system_settings` command, and wired matching, Redis presence/heartbeat, and OTP email fallback to read live from Admin settings. *(Secrets like `SECRET_KEY`, `DB_PASSWORD`, and `EMAIL_HOST_PASSWORD` stay in `.env`.)* |
+| 14 | **Scale** | `Apps/services/geofence.py`, `Apps/services/models.py`, `Apps/tracking/redis_client.py`, `Apps/bookings/matching_service.py` | Active `ServiceArea` polygons were queried from MySQL on every request, and `GEOSEARCH` queried a single global vehicle index across all cities. | Added `raahgo:active_service_areas` cache (invalidated by `post_save`/`post_delete` signals) and city-scoped Redis GEO keys (`drivers:geo:area:<area_id>:<vtype>`) so Lucknow rides only search Lucknow captains. |
+| 15 | **Scale** | `Apps/services/h3_service.py`, `Apps/services/geofence.py`, `Apps/services/config.py` | Pure ray-casting runs on every coordinate even when far outside an enabled city. | Added **Uber H3 (`h3` 4.5.1)** hexagonal indexing on top of existing `ServiceArea` polygons + Redis (`h3:area:<area_id>`). Provides O(1) Redis `SISMEMBER` pre-rejection before exact ray-casting on border cells, plus `latlng_to_h3()` ready for future surge pricing & heatmaps. |
 
 ---
 
@@ -317,6 +323,21 @@ Format: `[YYYY-MM-DD HH:MM:SS] LEVEL logger: message`
    { "lat": 28.4595, "lng": 77.0266 }
    ```
 5. To temporarily disable geofencing without deleting zones, set `SystemSetting` key `enforce_service_area` to `false` in Django Admin.
+
+### Problem 9: Uber H3 Index / City-Scoped GEO Out of Sync
+1. Inspect Redis H3 sets:
+   ```
+   SMEMBERS h3:active_areas
+   SCARD h3:area:<area_id>
+   ZRANGE drivers:geo:area:<area_id>:bike 0 -1 WITHSCORES
+   ```
+2. Force a full rebuild from Python shell:
+   ```python
+   from services.geofence import invalidate_service_areas_cache
+   invalidate_service_areas_cache()  # clears cache & rebuilds all Redis H3 sets
+   ```
+3. `h3_resolution` defaults to `7` (~5.16 km² per hexagon). Smaller numbers = bigger cells, larger numbers (e.g. `8`) = finer cells. Changing it rebuilds on next save/invalidation.
+4. If Redis is temporarily down or `h3` is missing, `is_cell_in_area_h3()` returns `None` and `geofence.py` automatically falls back to exact ray-casting.
 
 ---
 

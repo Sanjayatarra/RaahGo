@@ -24,6 +24,7 @@ DEFAULT_SYSTEM_SETTINGS: List[Tuple[str, str, str, str]] = [
     ('location_suggestion_radius_km', 'LOCATION_SUGGESTION_RADIUS_KM', '50', 'Max distance in km for location autocomplete suggestions'),
     ('otp_notification_email', 'OTP_NOTIFICATION_EMAIL', '', 'Fallback email to receive OTPs when user registers/logs in with phone only'),
     ('enforce_service_area', 'ENFORCE_SERVICE_AREA', 'true', 'If true, restrict bookings/drivers to active ServiceArea polygons when at least one is active'),
+    ('h3_resolution', 'H3_RESOLUTION', '7', 'Uber H3 hex grid resolution (7 ≈ 5.16 km², 8 ≈ 0.73 km²) for O(1) geofencing & future surge zones'),
     ('platform_commission_percent', '', '10', 'Platform commission deducted from driver earnings (%)'),
     ('customer_wait_time', '', '5', 'Minutes before an unassigned Searching ride auto-cancels'),
     ('driver_wait_time', '', '5', 'Free waiting minutes after driver arrives at pickup'),

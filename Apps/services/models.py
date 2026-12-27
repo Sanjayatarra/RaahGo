@@ -57,3 +57,14 @@ class ServiceArea(models.Model):
     def __str__(self):
         status_label = 'Active' if self.is_active else 'Inactive'
         return f"{self.name} ({self.city or 'Custom'}) [{status_label}]"
+
+
+from django.db.models.signals import post_save, post_delete
+from django.dispatch import receiver
+
+
+@receiver(post_save, sender=ServiceArea)
+@receiver(post_delete, sender=ServiceArea)
+def _clear_service_area_cache(sender, **kwargs):
+    from services.geofence import invalidate_service_areas_cache
+    invalidate_service_areas_cache()

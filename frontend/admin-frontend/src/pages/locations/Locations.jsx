@@ -8,6 +8,7 @@ import StatusBadge from '../../components/shared/StatusBadge';
 import Modal from '../../components/shared/Modal';
 import { useApi, LoadingState, ErrorState } from '../../hooks/useApi';
 import { locationsAPI, serviceAreasAPI } from '../../api/client';
+import INDIA_STATES_CITIES from '../../data/indiaStatesCities.json';
 
 function MapClickHandler({ onAddPoint }) {
   useMapEvents({
@@ -20,10 +21,13 @@ function MapClickHandler({ onAddPoint }) {
 
 const DEFAULT_CENTER = [28.4595, 77.0266];
 
+const INDIA_STATES = Object.keys(INDIA_STATES_CITIES).sort();
+
 export default function Locations() {
   const [tab, setTab] = useState('geofences');
   const [showModal, setShowModal] = useState(false);
   const [cityForm, setCityForm] = useState({ name: '', state: '' });
+  const [customCityMode, setCustomCityMode] = useState(false);
   const [zoneForm, setZoneForm] = useState({ name: '', city: 'Delhi', type: 'service' });
   const [submitting, setSubmitting] = useState(false);
 
@@ -370,7 +374,23 @@ export default function Locations() {
                 </div>
                 <div className="form-group">
                   <label className="form-label">City</label>
-                  <input className="form-control" value={areaForm.city} onChange={e => setAreaForm(p => ({ ...p, city: e.target.value }))} placeholder="e.g. Gurugram" />
+                  <select
+                    className="form-control"
+                    value={cities.some(c => c.name === areaForm.city) ? areaForm.city : (areaForm.city ? '__custom__' : '')}
+                    onChange={e => {
+                      const val = e.target.value;
+                      if (val === '__custom__') return;
+                      setAreaForm(p => ({ ...p, city: val }));
+                    }}
+                  >
+                    <option value="">-- Select City --</option>
+                    {cities.map(c => (
+                      <option key={c.id} value={c.name}>{c.name}</option>
+                    ))}
+                    {areaForm.city && !cities.some(c => c.name === areaForm.city) && (
+                      <option value="__custom__">{areaForm.city}</option>
+                    )}
+                  </select>
                 </div>
               </div>
               <div className="form-group">
@@ -473,16 +493,62 @@ export default function Locations() {
           </>}
         >
           {tab === 'cities' ? (
-            <div className="form-row">
-              <div className="form-group">
-                <label className="form-label">City Name</label>
-                <input className="form-control" value={cityForm.name} onChange={e => setCityForm({...cityForm, name: e.target.value})} placeholder="e.g. Gurugram" />
+            <>
+              <div className="form-row">
+                <div className="form-group">
+                  <label className="form-label">State</label>
+                  <select
+                    className="form-control"
+                    value={cityForm.state}
+                    onChange={e => {
+                      setCityForm({ state: e.target.value, name: '' });
+                      setCustomCityMode(false);
+                    }}
+                  >
+                    <option value="">-- Select State --</option>
+                    {INDIA_STATES.map(st => (
+                      <option key={st} value={st}>{st}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="form-group">
+                  <label className="form-label">City Name</label>
+                  <select
+                    className="form-control"
+                    disabled={!cityForm.state}
+                    value={customCityMode ? '__other__' : cityForm.name}
+                    onChange={e => {
+                      const val = e.target.value;
+                      if (val === '__other__') {
+                        setCustomCityMode(true);
+                        setCityForm(prev => ({ ...prev, name: '' }));
+                      } else {
+                        setCustomCityMode(false);
+                        setCityForm(prev => ({ ...prev, name: val }));
+                      }
+                    }}
+                  >
+                    <option value="">{cityForm.state ? '-- Select City --' : 'Select state first'}</option>
+                    {(INDIA_STATES_CITIES[cityForm.state] || []).map(city => (
+                      <option key={city} value={city}>{city}</option>
+                    ))}
+                    <option value="__other__">Other (type custom city)</option>
+                  </select>
+                </div>
               </div>
-              <div className="form-group">
-                <label className="form-label">State</label>
-                <input className="form-control" value={cityForm.state} onChange={e => setCityForm({...cityForm, state: e.target.value})} placeholder="e.g. Haryana" />
-              </div>
-            </div>
+              {customCityMode && (
+                <div className="form-group">
+                  <label className="form-label">Custom City Name</label>
+                  <input
+                    className="form-control"
+                    value={cityForm.name}
+                    onChange={e => setCityForm(prev => ({ ...prev, name: e.target.value }))}
+                    placeholder="e.g. Atarra"
+                    autoFocus
+                  />
+                </div>
+              )}
+            </>
           ) : (
             <>
               <div className="form-row">

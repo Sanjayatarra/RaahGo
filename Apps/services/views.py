@@ -216,6 +216,17 @@ class ServiceViewSet(viewsets.ModelViewSet):
         user_lat = request.query_params.get('lat')
         user_lon = request.query_params.get('lon')
 
+        # Enforce active ServiceArea geofence on user's current location when supplied
+        if user_lat and user_lon:
+            allowed_here, _, area_err = check_service_area(user_lat, user_lon)
+            if not allowed_here:
+                return Response({
+                    'service_available': False,
+                    'code': 'OUTSIDE_SERVICE_AREA',
+                    'message': area_err or 'This service is not available on selected cities.',
+                    'results': []
+                }, status=status.HTTP_200_OK)
+
         headers = {'User-Agent': 'RaahGo-Location-Service/1.0 (India)'}
         results = []
 
@@ -410,6 +421,29 @@ class ServiceViewSet(viewsets.ModelViewSet):
                         })
             except Exception as e:
                 print(f"[Backend Location Nominatim Search Error]: {e}")
+
+        # Filter search results to active ServiceArea polygons/circles if any are enabled
+        active_areas_exist = ServiceArea.objects.filter(is_active=True).exists()
+        enforce_area = get_runtime_setting('enforce_service_area', 'ENFORCE_SERVICE_AREA', True, cast=bool)
+        if enforce_area and active_areas_exist and results:
+            in_area_results = []
+            for r in results:
+                coords = r.get('coordinates') or []
+                if len(coords) == 2:
+                    ok, _, _ = check_service_area(coords[1], coords[0])
+                    if ok:
+                        in_area_results.append(r)
+            if not in_area_results:
+                active_names = ', '.join(sorted({
+                    a.city or a.name for a in ServiceArea.objects.filter(is_active=True)
+                }))
+                return Response({
+                    'service_available': False,
+                    'code': 'OUTSIDE_SERVICE_AREA',
+                    'message': f'This service is not available on selected cities. Active service areas: {active_names}.',
+                    'results': []
+                }, status=status.HTTP_200_OK)
+            results = in_area_results
 
         results.sort(key=lambda x: x['distanceKm'])
         return Response(results[:6], status=status.HTTP_200_OK)

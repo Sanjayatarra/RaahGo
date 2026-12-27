@@ -138,27 +138,55 @@ class MatchingService:
             pickup_lng = float(booking.pickup_longitude)
             vtype_name = booking.vehicle_type.name if booking.vehicle_type else 'Bike'
 
-            candidates = RedisPresenceService.find_nearby_eligible_drivers(
+            # Verify pickup is inside an active ServiceArea (e.g. Lucknow)
+            from services.geofence import check_service_area, is_point_inside_area
+            pickup_allowed, pickup_area, area_err = check_service_area(pickup_lat, pickup_lng)
+            if not pickup_allowed:
+                logger.info(f"[MatchingEngine] Booking {booking_id} pickup outside active service area: {area_err}")
+                booking.status = Booking.BookingStatus.CANCELLED
+                booking.save(update_fields=['status', 'updated_at'])
+                BookingTracking.objects.create(
+                    booking=booking,
+                    status=Booking.BookingStatus.CANCELLED,
+                    remarks=area_err or "This service is not available on selected cities."
+                )
+                return
+
+            pickup_area_id = pickup_area.get('id') if isinstance(pickup_area, dict) else (str(pickup_area.id) if pickup_area else None)
+
+            def _filter_by_service_area(cand_list):
+                if not pickup_area:
+                    return cand_list
+                inside = []
+                for c in cand_list:
+                    clat, clng = c.get('lat'), c.get('lng')
+                    if clat is not None and clng is not None and is_point_inside_area(float(clat), float(clng), pickup_area):
+                        inside.append(c)
+                return inside
+
+            candidates = _filter_by_service_area(RedisPresenceService.find_nearby_eligible_drivers(
                 pickup_lat=pickup_lat,
                 pickup_lng=pickup_lng,
                 radius_km=current_radius,
                 vehicle_type=vtype_name,
                 limit=concurrent_offers_count * 2,
-                excluded_driver_ids=list(rejected_driver_ids.union(offered_driver_ids))
-            )
+                excluded_driver_ids=list(rejected_driver_ids.union(offered_driver_ids)),
+                service_area_id=pickup_area_id
+            ))
 
             # If candidates are too few and we haven't expanded to max radius yet, expand radius!
             if len(candidates) < concurrent_offers_count and current_radius < max_radius_km:
                 logger.info(f"[MatchingEngine] Only {len(candidates)} candidates in {current_radius} km. Expanding search radius to {max_radius_km} km.")
                 current_radius = max_radius_km
-                candidates = RedisPresenceService.find_nearby_eligible_drivers(
+                candidates = _filter_by_service_area(RedisPresenceService.find_nearby_eligible_drivers(
                     pickup_lat=pickup_lat,
                     pickup_lng=pickup_lng,
                     radius_km=current_radius,
                     vehicle_type=vtype_name,
                     limit=concurrent_offers_count * 2,
-                    excluded_driver_ids=list(rejected_driver_ids.union(offered_driver_ids))
-                )
+                    excluded_driver_ids=list(rejected_driver_ids.union(offered_driver_ids)),
+                    service_area_id=pickup_area_id
+                ))
 
             # 3. Create concurrent offers for up to 3 candidates
             selected_candidates = candidates[:concurrent_offers_count]
