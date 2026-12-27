@@ -168,7 +168,9 @@ start_single_frontend_tmux() {
     local session_name="$2"
     local dir_name="$3"
     local log_name="$4"
+    local port="$5"
     local dir_path="$SCRIPT_DIR/frontend/$dir_name"
+    local fe_mode="${FRONTEND_MODE:-prod}"
 
     require_tmux
 
@@ -189,24 +191,31 @@ start_single_frontend_tmux() {
         return 0
     fi
 
-    echo "[$step_label] Creating & starting tmux session '$session_name' ($dir_name)..."
+    local fe_cmd
+    if [ "$fe_mode" = "dev" ]; then
+        fe_cmd="echo '[*] Starting $dir_name (DEV mode) on port ${port}...'; npm run dev -- --host 0.0.0.0 --port ${port}"
+    else
+        fe_cmd="echo '[*] Building $dir_name for production...'; npm run build && echo '[*] Serving $dir_name production build on port ${port}...'; npm run preview -- --host 0.0.0.0 --port ${port}"
+    fi
+
+    echo "[$step_label] Creating & starting tmux session '$session_name' ($dir_name, mode=$fe_mode, port=$port)..."
     tmux new-session -d -s "$session_name" -n "$session_name"
     tmux send-keys -t "$session_name:$session_name" \
-        "cd \"$dir_path\" && echo '[*] Starting $dir_name...' && npm run dev 2>&1 | tee -a '$LOG_DIR/${log_name}.log'" C-m
+        "cd \"$dir_path\" && $fe_cmd 2>&1 | tee -a '$LOG_DIR/${log_name}.log'" C-m
 
     echo "[✓] Session '$session_name' started."
 }
 
 start_admin_tmux() {
-    start_single_frontend_tmux "2/4" "$ADMIN_SESSION" "admin-frontend" "admin"
+    start_single_frontend_tmux "2/4" "$ADMIN_SESSION" "admin-frontend" "admin" "${ADMIN_PORT:-5174}"
 }
 
 start_driver_tmux() {
-    start_single_frontend_tmux "3/4" "$DRIVER_SESSION" "driver-frontend" "driver"
+    start_single_frontend_tmux "3/4" "$DRIVER_SESSION" "driver-frontend" "driver" "${DRIVER_PORT:-5175}"
 }
 
 start_customer_tmux() {
-    start_single_frontend_tmux "4/4" "$CUSTOMER_SESSION" "customer-frontend" "customer"
+    start_single_frontend_tmux "4/4" "$CUSTOMER_SESSION" "customer-frontend" "customer" "${CUSTOMER_PORT:-5173}"
 }
 
 # 6. Stop all 4 tmux sessions
