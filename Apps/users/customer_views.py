@@ -401,13 +401,31 @@ class CustomerGoogleAuthView(APIView):
             user.is_active = True
             user.save(update_fields=['is_active'])
 
-        update_last_login(None, user)
-        tokens = issue_tokens_for_user(user, request)
-        logger.info("Customer Google login successful | user_id=%s email=%s", user.id, email)
+        otp_code = f"{random.randint(1000, 9999)}"
+        expires_at = timezone.now() + timedelta(minutes=10)
+        OTPVerification.objects.filter(
+            email__iexact=email,
+            is_verified=False
+        ).update(expires_at=timezone.now())
+
+        otp_record = OTPVerification.objects.create(
+            user=user,
+            email=email,
+            otp=otp_code,
+            purpose=OTPVerification.PurposeChoices.LOGIN,
+            expires_at=expires_at
+        )
+
+        logger.info("Customer Google OTP generated | user_id=%s email=%s code=%s", user.id, email, otp_code)
+        print(f"\n[CUSTOMER GOOGLE OTP GENERATED] Target: {email} | Code: {otp_code}", flush=True)
+        email_sent = send_otp_email(email, otp_code)
 
         return Response({
-            'status': 'Customer Google authentication successful',
-            'access': tokens['access'],
-            'refresh': tokens['refresh'],
-            'user': UserSerializer(user).data
+            'status': 'OTP sent to your Gmail address. Please verify to continue.' if email_sent else 'OTP generated. Please verify to continue.',
+            'otp_required': True,
+            'next_step': 'verify_otp',
+            'otp_id': str(otp_record.id),
+            'user_id': str(user.id),
+            'email': email,
+            'email_sent': email_sent,
         }, status=status.HTTP_200_OK)

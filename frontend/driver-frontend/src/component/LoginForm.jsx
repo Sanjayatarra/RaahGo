@@ -49,6 +49,13 @@ export default function LoginForm({ onSuccess, onSwitchToSignup }) {
 
         if (res.ok) {
           const data = await res.json();
+          if (data.otp_required && data.email) {
+            setAuthMethod('email');
+            setEmailAddress(data.email);
+            setShowOtp(true);
+            setError('');
+            return;
+          }
           if (data.access) localStorage.setItem('driver_access_token', data.access);
           if (data.refresh) localStorage.setItem('driver_refresh_token', data.refresh);
 

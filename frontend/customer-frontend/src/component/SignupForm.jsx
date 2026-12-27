@@ -65,6 +65,13 @@ export default function SignupForm({ onSuccess, onSwitchToLogin }) {
 
         if (res.ok) {
           const data = await res.json();
+          if (data.otp_required && data.email) {
+            setAuthMethod('email');
+            setEmailAddress(data.email);
+            setShowOtp(true);
+            setError('');
+            return;
+          }
           if (data.access) localStorage.setItem('access_token', data.access);
           if (data.refresh) localStorage.setItem('refresh_token', data.refresh);
 
