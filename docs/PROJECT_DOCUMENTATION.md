@@ -139,6 +139,8 @@ flowchart TB
 | **Customer Web**        | React + Vite + TailwindCSS    | React 19, Vite 6        | Booking interface, ride tracking & wallet         |
 | **Driver Web**          | React + Vite + TailwindCSS    | React 19, Vite 6        | Captain shift toggle, offer acceptance, trip HUD  |
 
+a
+
 ---
 
 ## 4. Complete Project Directory Structure
