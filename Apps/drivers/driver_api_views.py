@@ -2020,6 +2020,15 @@ class DriverNotificationsView(APIView):
 class DriverNotificationActionView(APIView):
     permission_classes = [permissions.AllowAny]
 
+    @staticmethod
+    def _is_valid_uuid(val):
+        import uuid
+        try:
+            uuid.UUID(str(val))
+            return True
+        except (ValueError, TypeError):
+            return False
+
     def post(self, request, notif_id=None):
         driver = get_driver_from_request(request)
         if notif_id == 'read-all':
@@ -2028,11 +2037,23 @@ class DriverNotificationActionView(APIView):
             return Response({'message': 'All notifications marked as read'}, status=status.HTTP_200_OK)
 
         if notif_id:
-            Notification.objects.filter(id=notif_id).update(is_read=True)
+            if str(notif_id).startswith('dyn-') or not self._is_valid_uuid(notif_id):
+                return Response({'message': 'Notification acknowledged'}, status=status.HTTP_200_OK)
+            qs = Notification.objects.filter(id=notif_id)
+            if driver:
+                qs = qs.filter(user=driver.user)
+            qs.update(is_read=True)
             return Response({'message': 'Notification marked as read'}, status=status.HTTP_200_OK)
+        return Response({'error': 'Notification ID is required'}, status=status.HTTP_400_BAD_REQUEST)
 
     def delete(self, request, notif_id):
-        Notification.objects.filter(id=notif_id).delete()
+        if str(notif_id).startswith('dyn-') or not self._is_valid_uuid(notif_id):
+            return Response({'message': 'Notification dismissed'}, status=status.HTTP_200_OK)
+        driver = get_driver_from_request(request)
+        qs = Notification.objects.filter(id=notif_id)
+        if driver:
+            qs = qs.filter(user=driver.user)
+        qs.delete()
         return Response({'message': 'Notification deleted successfully'}, status=status.HTTP_200_OK)
 
 
