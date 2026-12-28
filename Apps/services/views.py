@@ -239,10 +239,81 @@ class ServiceViewSet(viewsets.ModelViewSet):
         headers = {'User-Agent': 'RaahGo-Location-Service/1.0 (India)'}
         results = []
 
-        # 0. Primary when Google Maps is active with API key: Google Places Autocomplete + Text Search
+        # 0. Primary when Google Maps is active with API key: Places API (New), then legacy fallbacks
         if _is_google_maps_active():
             g_key = _get_google_maps_key()
-            # 0a. Try Places Autocomplete first (best for partial text like "sitaram medi")
+            search_radius_m = min(
+                50000.0,
+                max(
+                    1000.0,
+                    float(get_runtime_setting('location_suggestion_radius_km', 'LOCATION_SUGGESTION_RADIUS_KM', 50, cast=float)) * 1000.0,
+                ),
+            )
+
+            # 0a. Google Places API (New) — places:searchText (single call with name + address + lat/lng)
+            try:
+                body = {
+                    'textQuery': query,
+                    'languageCode': 'en',
+                    'regionCode': 'IN',
+                    'maxResultCount': 8,
+                }
+                if user_lat and user_lon:
+                    try:
+                        body['locationBias'] = {
+                            'circle': {
+                                'center': {'latitude': float(user_lat), 'longitude': float(user_lon)},
+                                'radius': search_radius_m,
+                            }
+                        }
+                    except (ValueError, TypeError):
+                        pass
+
+                new_resp = requests.post(
+                    'https://places.googleapis.com/v1/places:searchText',
+                    headers={
+                        'Content-Type': 'application/json',
+                        'X-Goog-Api-Key': g_key,
+                        'X-Goog-FieldMask': 'places.id,places.displayName,places.formattedAddress,places.location,places.types',
+                    },
+                    json=body,
+                    timeout=5,
+                )
+                if new_resp.status_code == 200:
+                    for place in new_resp.json().get('places', []):
+                        loc = place.get('location') or {}
+                        plat, plng = loc.get('latitude'), loc.get('longitude')
+                        if plat is None or plng is None:
+                            continue
+                        dist_km = 99999
+                        if user_lat and user_lon:
+                            try:
+                                dist_km = calculate_distance(float(user_lat), float(user_lon), float(plat), float(plng))
+                            except Exception:
+                                pass
+                        title = (place.get('displayName') or {}).get('text') or ''
+                        subtitle = place.get('formattedAddress') or 'India'
+                        results.append({
+                            'title': title,
+                            'subtitle': subtitle,
+                            'icon': '📍',
+                            'tag': (place.get('types') or ['Location'])[0].replace('_', ' ').title(),
+                            'city': subtitle.split(',')[-2].strip() if ',' in subtitle else '',
+                            'distanceKm': dist_km,
+                            'coordinates': [float(plng), float(plat)],
+                        })
+                    if results:
+                        results.sort(key=lambda r: r['distanceKm'])
+                        return Response(results, status=status.HTTP_200_OK)
+                else:
+                    logger.warning(
+                        "Google Places API (New) status=%s body=%s",
+                        new_resp.status_code, new_resp.text[:250]
+                    )
+            except Exception as e:
+                logger.warning("Google Places API (New) error: %s", e)
+
+            # 0b. Legacy Places Autocomplete fallback (for older GCP projects)
             try:
                 ac_params = {
                     'input': query,
@@ -252,7 +323,7 @@ class ServiceViewSet(viewsets.ModelViewSet):
                 }
                 if user_lat and user_lon:
                     ac_params['location'] = f"{user_lat},{user_lon}"
-                    ac_params['radius'] = int(get_runtime_setting('location_suggestion_radius_km', 'LOCATION_SUGGESTION_RADIUS_KM', 50, cast=float) * 1000)
+                    ac_params['radius'] = int(search_radius_m)
                 ac_resp = requests.get(
                     'https://maps.googleapis.com/maps/api/place/autocomplete/json',
                     params=ac_params,
