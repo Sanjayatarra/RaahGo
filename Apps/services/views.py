@@ -302,9 +302,6 @@ class ServiceViewSet(viewsets.ModelViewSet):
                             'distanceKm': dist_km,
                             'coordinates': [float(plng), float(plat)],
                         })
-                    if results:
-                        results.sort(key=lambda r: r['distanceKm'])
-                        return Response(results, status=status.HTTP_200_OK)
                 else:
                     logger.warning(
                         "Google Places API (New) status=%s body=%s",
@@ -313,8 +310,9 @@ class ServiceViewSet(viewsets.ModelViewSet):
             except Exception as e:
                 logger.warning("Google Places API (New) error: %s", e)
 
-            # 0b. Legacy Places Autocomplete fallback (for older GCP projects)
-            try:
+            # 0b. Legacy Places Autocomplete fallback (only if Places API (New) returned nothing)
+            if not results:
+              try:
                 ac_params = {
                     'input': query,
                     'key': g_key,
@@ -372,18 +370,16 @@ class ServiceViewSet(viewsets.ModelViewSet):
                             'distanceKm': dist_km,
                             'coordinates': [float(plng), float(plat)],
                         })
-                if results:
-                    results.sort(key=lambda r: r['distanceKm'])
-                    return Response(results, status=status.HTTP_200_OK)
-            except Exception as e:
+              except Exception as e:
                 logger.warning("Google Places Autocomplete failed (%s). Falling back to Text Search.", e)
 
-            # 0b. Fallback: Google Places Text Search
-            try:
+            # 0c. Fallback: Google Places Text Search (only if still empty)
+            if not results:
+              try:
                 g_params = {'query': query, 'key': g_key, 'region': 'in', 'language': 'en'}
                 if user_lat and user_lon:
                     g_params['location'] = f"{user_lat},{user_lon}"
-                    g_params['radius'] = 50000
+                    g_params['radius'] = int(search_radius_m)
                 g_resp = requests.get(
                     'https://maps.googleapis.com/maps/api/place/textsearch/json',
                     params=g_params,
@@ -419,19 +415,18 @@ class ServiceViewSet(viewsets.ModelViewSet):
                             'distanceKm': dist_km,
                             'coordinates': [float(plng), float(plat)],
                         })
-                if results:
-                    results.sort(key=lambda r: r['distanceKm'])
-                    return Response(results, status=status.HTTP_200_OK)
-            except Exception as e:
+              except Exception as e:
                 logger.warning("Google Places search failed (%s). Falling back to Photon/Nominatim.", e)
 
-        if not _is_osm_active():
+        if not results and not _is_osm_active():
             if not _is_google_maps_active():
                 logger.warning("Location search skipped: both Google Maps and OpenStreetMap are inactive in Admin Settings.")
             return Response([], status=status.HTTP_200_OK)
 
         global _photon_down_until
         try:
+            if results:
+                raise ConnectionError("Google returned results")
             if time.time() < _photon_down_until:
                 raise ConnectionError("Photon cooldown active")
             url = f"https://photon.komoot.io/api/?q={query}&limit=12&bbox={INDIA_BBOX}&lang=en"
@@ -597,6 +592,11 @@ class ServiceViewSet(viewsets.ModelViewSet):
                         })
             except Exception as e:
                 print(f"[Backend Location Nominatim Search Error]: {e}")
+
+        # Enforce max_radius km restriction across ALL providers (Google + OSM)
+        if user_lat and user_lon and results:
+            max_radius = get_runtime_setting('location_suggestion_radius_km', 'LOCATION_SUGGESTION_RADIUS_KM', 50, cast=float)
+            results = [r for r in results if float(r.get('distanceKm') or 99999) <= max_radius]
 
         # Filter search results to active ServiceArea polygons/circles if any are enabled
         active_areas_exist = ServiceArea.objects.filter(is_active=True).exists()
