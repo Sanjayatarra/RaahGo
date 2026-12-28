@@ -1230,19 +1230,22 @@ class DriverRideAcceptView(APIView):
 
             now = timezone.now()
             if offer:
-                if offer.status == RideOffer.OfferStatus.EXPIRED or now > offer.expires_at:
-                    offer.status = RideOffer.OfferStatus.EXPIRED
-                    offer.save(update_fields=['status'])
-                    return Response({
-                        'error': 'This ride offer has expired.',
-                        'code': 'OFFER_EXPIRED'
-                    }, status=status.HTTP_409_CONFLICT)
-
                 if offer.status == RideOffer.OfferStatus.REJECTED:
                     return Response({
                         'error': 'You have already rejected this ride offer.',
                         'code': 'OFFER_REJECTED'
                     }, status=status.HTTP_409_CONFLICT)
+
+                # If the offer expired while booking is STILL Searching (no other driver accepted),
+                # allow this eligible captain to claim it safely under the row lock.
+                if offer.status == RideOffer.OfferStatus.EXPIRED or now > offer.expires_at:
+                    if booking.status != Booking.BookingStatus.SEARCHING or booking.driver_id is not None:
+                        offer.status = RideOffer.OfferStatus.EXPIRED
+                        offer.save(update_fields=['status'])
+                        return Response({
+                            'error': 'This ride offer has expired.',
+                            'code': 'OFFER_EXPIRED'
+                        }, status=status.HTTP_409_CONFLICT)
 
                 offer.status = RideOffer.OfferStatus.ACCEPTED
                 offer.responded_at = now

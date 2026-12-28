@@ -261,6 +261,14 @@ class MatchingService:
                 logger.info(f"[MatchingEngine] Sent Offer {offer.id} to Driver {d_id} (Dist: {cand['distance_km']} km)")
 
             if not active_offers_in_batch:
+                # If no NEW drivers are available, allow re-offering drivers whose previous offer only EXPIRED
+                # (never re-offer drivers who explicitly REJECTED the ride).
+                if offered_driver_ids - rejected_driver_ids:
+                    logger.info(
+                        f"[MatchingEngine] No new drivers for Booking {booking_id}. "
+                        f"Clearing {len(offered_driver_ids - rejected_driver_ids)} expired (non-rejected) driver(s) for retry."
+                    )
+                    offered_driver_ids = set(rejected_driver_ids)
                 logger.info(
                     f"[MatchingEngine] No eligible drivers found for Booking {booking_id} "
                     f"(vehicle_type={vtype_name}, radius={current_radius}km, batch={batch_number}). Retrying in 3s..."
