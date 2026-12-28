@@ -300,6 +300,13 @@ export default function BookRidePage({ user, onLogout }) {
     }
   }, [pickup, pickupCoords]);
 
+  // Auto-dismiss status notification toast after 4.5s
+  useEffect(() => {
+    if (!rideNotification) return;
+    const timer = setTimeout(() => setRideNotification(null), 4500);
+    return () => clearTimeout(timer);
+  }, [rideNotification]);
+
   // Clear stale destination coordinates whenever destination input is empty (and no active ride)
   useEffect(() => {
     const hasActiveRide = activeBookingData && ['Searching', 'Accepted', 'Arrived', 'In Trip'].includes(activeBookingData.status);
@@ -361,7 +368,19 @@ export default function BookRidePage({ user, onLogout }) {
               setRideNotification({
                 type: 'accepted',
                 title: 'Captain Accepted Your Ride! 🎉',
-                message: `Captain ${data.driver_details?.captain_name || 'Partner'} accepted your ride request. Driver is en route!`
+                message: `Captain ${data.driver_details?.captain_name || 'Partner'} is on the way to your pickup.`
+              });
+            } else if (data.status === 'Arrived' && activeBookingData?.status !== 'Arrived') {
+              setRideNotification({
+                type: 'arrived',
+                title: 'Captain Reached Pickup Point! 📍',
+                message: 'Share your Start Ride OTP with the captain before boarding.'
+              });
+            } else if (data.status === 'In Trip' && activeBookingData?.status !== 'In Trip') {
+              setRideNotification({
+                type: 'in_trip',
+                title: 'Trip Started! 🚀',
+                message: 'You are on the way to your destination. Have a safe ride!'
               });
             } else if (data.status === 'Cancelled' && activeBookingData?.status !== 'Cancelled') {
               clearRideCacheAndInputs();
@@ -818,22 +837,31 @@ export default function BookRidePage({ user, onLogout }) {
         {/* Left Sidebar */}
         <div className="w-full lg:w-[460px] bg-white h-screen lg:h-[calc(100vh-140px)] lg:rounded-3xl lg:shadow-xl lg:border lg:border-gray-200 flex flex-col relative overflow-hidden shrink-0 z-10 lg:mt-0">
 
-          {/* Floating Notification Toast */}
+          {/* Floating Notification Toast (top-center, auto-dismisses, never covers Ride Status card) */}
           {rideNotification && (
-            <div className={`absolute top-4 left-4 right-4 z-50 p-3.5 rounded-2xl shadow-2xl border transition-all transform animate-bounce-short bg-white ${
-              rideNotification.type === 'accepted' ? 'border-green-500 text-black' : 'border-red-500 text-black'
+            <div className={`fixed top-20 left-1/2 -translate-x-1/2 z-[1000] w-[calc(100%-2rem)] max-w-md p-3.5 rounded-2xl shadow-2xl border backdrop-blur-md transition-all bg-white/95 ${
+              rideNotification.type === 'accepted' ? 'border-emerald-400' :
+              rideNotification.type === 'arrived' ? 'border-amber-400' :
+              rideNotification.type === 'in_trip' ? 'border-blue-400' :
+              'border-red-400'
             }`}>
               <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5">
-                  <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${rideNotification.type === 'accepted' ? 'bg-green-500 animate-ping' : 'bg-red-500'}`} />
-                  <div>
-                    <h4 className="text-xs font-black text-gray-900">{rideNotification.title}</h4>
-                    <p className="text-xs font-semibold text-gray-500 mt-0.5">{rideNotification.message}</p>
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                    rideNotification.type === 'accepted' ? 'bg-emerald-500 animate-ping' :
+                    rideNotification.type === 'arrived' ? 'bg-amber-500 animate-pulse' :
+                    rideNotification.type === 'in_trip' ? 'bg-blue-500 animate-pulse' :
+                    'bg-red-500'
+                  }`} />
+                  <div className="min-w-0">
+                    <h4 className="text-xs font-black text-gray-900 truncate">{rideNotification.title}</h4>
+                    <p className="text-[11px] font-semibold text-gray-600 mt-0.5 leading-snug">{rideNotification.message}</p>
                   </div>
                 </div>
                 <button
                   onClick={() => setRideNotification(null)}
-                  className="text-gray-400 hover:text-black font-bold p-1 bg-transparent border-none cursor-pointer"
+                  className="text-gray-400 hover:text-gray-900 font-bold p-1 bg-transparent border-none cursor-pointer shrink-0"
+                  aria-label="Close notification"
                 >
                   <X className="w-4 h-4" />
                 </button>
