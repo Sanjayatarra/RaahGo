@@ -259,7 +259,14 @@ class ServiceViewSet(viewsets.ModelViewSet):
                     timeout=5,
                 )
                 if ac_resp.status_code == 200:
-                    preds = ac_resp.json().get('predictions', [])[:6]
+                    ac_json = ac_resp.json()
+                    ac_status = ac_json.get('status')
+                    if ac_status not in ('OK', 'ZERO_RESULTS'):
+                        logger.warning(
+                            "Google Places Autocomplete status=%s error=%s",
+                            ac_status, ac_json.get('error_message', '')
+                        )
+                    preds = ac_json.get('predictions', [])[:6]
                     for pred in preds:
                         place_id = pred.get('place_id')
                         if not place_id:
@@ -313,6 +320,12 @@ class ServiceViewSet(viewsets.ModelViewSet):
                 )
                 if g_resp.status_code == 200:
                     g_data = g_resp.json()
+                    g_status = g_data.get('status')
+                    if g_status not in ('OK', 'ZERO_RESULTS'):
+                        logger.warning(
+                            "Google Places Text Search status=%s error=%s",
+                            g_status, g_data.get('error_message', '')
+                        )
                     for place in g_data.get('results', [])[:10]:
                         loc = place.get('geometry', {}).get('location', {})
                         plat, plng = loc.get('lat'), loc.get('lng')
@@ -342,6 +355,8 @@ class ServiceViewSet(viewsets.ModelViewSet):
                 logger.warning("Google Places search failed (%s). Falling back to Photon/Nominatim.", e)
 
         if not _is_osm_active():
+            if not _is_google_maps_active():
+                logger.warning("Location search skipped: both Google Maps and OpenStreetMap are inactive in Admin Settings.")
             return Response([], status=status.HTTP_200_OK)
 
         global _photon_down_until
@@ -472,6 +487,11 @@ class ServiceViewSet(viewsets.ModelViewSet):
                         pass
 
                 nom_resp = requests.get(nom_url, headers=headers, timeout=5)
+                if nom_resp.status_code != 200:
+                    logger.warning(
+                        "Nominatim search failed | status=%s query=%s body=%s",
+                        nom_resp.status_code, query, nom_resp.text[:200]
+                    )
                 if nom_resp.status_code == 200:
                     nom_data = nom_resp.json()
                     for item in nom_data:
