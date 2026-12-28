@@ -238,7 +238,8 @@ export default function BookRidePage({ user, onLogout }) {
       try {
         const res = await fetchWithAuth('/api/v1/bookings/bookings/active/');
         if (res.ok) {
-          const data = await res.json();
+          const text = await res.text();
+          const data = text ? JSON.parse(text) : null;
           if (data && !data.auto_cancelled && data.id) {
             if (data.status === 'Completed' || data.status === 'Cancelled') {
               clearRideCacheAndInputs();
@@ -308,23 +309,6 @@ export default function BookRidePage({ user, onLogout }) {
       setShowFares(false);
     }
   }, [destination, destCoords, activeBookingData]);
-
-  // Auto-geocode destination address text to coordinates if destCoords is null
-  useEffect(() => {
-    if (destination && destination.trim().length > 2 && !destCoords) {
-      const autoGeocodeDest = async () => {
-        const userCoords = pickupCoords ? { lat: pickupCoords.lat, lon: pickupCoords.lng } : null;
-        const results = await fetchLocationSuggestions(destination, userCoords);
-        if (results && results.length > 0 && results[0].coordinates) {
-          setDestCoords({
-            lat: parseFloat(results[0].coordinates[1]),
-            lng: parseFloat(results[0].coordinates[0])
-          });
-        }
-      };
-      autoGeocodeDest();
-    }
-  }, [destination, destCoords, pickupCoords]);
 
   // Animated Progress bar when searching for Captain
   useEffect(() => {

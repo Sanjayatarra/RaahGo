@@ -32,7 +32,7 @@ export const fetchLocationSuggestions = async (query, userCoords = null) => {
           message: data.message || 'This service is not available on selected cities.'
         }];
       }
-      if (Array.isArray(data) && data.length > 0) {
+      if (Array.isArray(data)) {
         return data;
       }
     }
@@ -40,59 +40,7 @@ export const fetchLocationSuggestions = async (query, userCoords = null) => {
     console.error('Backend location search fetch error:', err);
   }
 
-  // Direct OpenStreetMap Nominatim search fallback
-  try {
-    const nomUrl = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(trimmed)}&format=json&addressdetails=1&limit=8&countrycodes=in`;
-    const res = await fetch(nomUrl);
-    if (res.ok) {
-      const nomData = await res.json();
-      // Helper for Haversine distance in JS
-      const calcDist = (lat1, lon1, lat2, lon2) => {
-        const R = 6371;
-        const dLat = (lat2 - lat1) * (Math.PI / 180);
-        const dLon = (lon2 - lon1) * (Math.PI / 180);
-        const a = Math.sin(dLat/2) * Math.sin(dLat/2) + Math.cos(lat1 * (Math.PI/180)) * Math.cos(lat2 * (Math.PI/180)) * Math.sin(dLon/2) * Math.sin(dLon/2);
-        return R * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
-      };
-
-      const results = [];
-      for (const item of nomData) {
-        const itemLat = parseFloat(item.lat);
-        const itemLon = parseFloat(item.lon);
-        let distKm = 99999;
-        
-        if (userCoords?.lat && userCoords?.lon) {
-          distKm = calcDist(userCoords.lat, userCoords.lon, itemLat, itemLon);
-          const maxRadius = parseFloat(import.meta.env.VITE_LOCATION_SUGGESTION_RADIUS_KM) || 50.0;
-          if (distKm > maxRadius) continue; // max radius restriction
-        }
-        
-        const display = item.display_name || '';
-        const parts = display.split(',');
-        const title = parts[0]?.trim() || display;
-        const subtitle = parts.slice(1, 4).map(p => p.trim()).join(', ') || 'India';
-        
-        let icon = '📍';
-        if (item.type === 'aeroway') icon = '✈️';
-        else if (item.type === 'railway') icon = '🚆';
-        else if (item.type === 'amenity') icon = '🏢';
-
-        results.push({
-          title,
-          subtitle,
-          icon,
-          tag: item.type || 'Location',
-          city: 'India',
-          distanceKm: distKm,
-          coordinates: [itemLon, itemLat]
-        });
-      }
-      return results;
-    }
-  } catch (fallbackErr) {
-    console.error('Fallback location search notice:', fallbackErr);
-  }
-
+  // Do NOT fall back to direct browser Nominatim calls (blocked by CORS / rate limits).
   return [];
 };
 
